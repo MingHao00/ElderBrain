@@ -3,63 +3,57 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
   <title>ElderBrain</title>
-  <!-- 版式来自 GrowWithMehran/DeepSeek-Chat-Clone，MIT。见同目录 LICENSE。 -->
+  <!-- 早期版式来自 GrowWithMehran/DeepSeek-Chat-Clone，MIT。见同目录 LICENSE。 -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="auth.css">
 </head>
 <body>
-  <div class="sidebar">
-    <div class="logo-container">
+  <aside class="sidebar" id="sidebar" aria-label="会话列表">
+    <div class="sidebar-top">
       <div class="logo">
-        <i class="fas fa-book-open"></i>
+        <i class="fas fa-book-open" aria-hidden="true"></i>
         <span>ElderBrain</span>
       </div>
+      <button class="action-btn sidebar-close" id="sidebarClose" type="button"
+        aria-label="收起会话列表">
+        <i class="fas fa-times" aria-hidden="true"></i>
+      </button>
     </div>
     <button class="new-chat-btn" type="button">
-      <i class="fas fa-plus"></i>
+      <i class="fas fa-plus" aria-hidden="true"></i>
       <span>新对话</span>
     </button>
     <div class="chat-history"></div>
-    <div class="sidebar-footer">
-      <div class="account-panel" id="accountPanel">
-        <div id="loggedOut">
-          <input id="loginEmail" type="email" placeholder="邮箱" autocomplete="username">
-          <button id="sendCodeButton" type="button">发送验证码</button>
-          <input id="loginCode" type="text" inputmode="numeric"
-            placeholder="验证码" autocomplete="one-time-code">
-          <button id="verifyCodeButton" type="button">登录</button>
-          <a class="account-link" id="githubLogin" href="/api/auth/github/start">GitHub 登录</a>
-          <div class="account-status" id="loginStatus"></div>
-        </div>
-        <div id="loggedIn" hidden>
-          <div class="user-profile">
-            <div class="user-avatar">登</div>
-            <div>
-              <div class="account-name">已登录</div>
-              <div class="account-role" id="accountRole"></div>
-            </div>
-          </div>
-          <button id="logoutButton" type="button">登出</button>
-        </div>
-      </div>
-    </div>
-  </div>
+  </aside>
+  <button class="sidebar-backdrop" id="sidebarBackdrop" type="button"
+    aria-label="收起会话列表" tabindex="-1"></button>
 
-  <div class="chat-container">
-    <div class="chat-header">
+  <main class="chat-container">
+    <header class="chat-header">
+      <button class="action-btn sidebar-toggle" id="sidebarToggle" type="button"
+        aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">
+        <i class="fas fa-bars" aria-hidden="true"></i>
+      </button>
       <div class="chat-title">新对话</div>
       <div class="chat-actions">
-        <button class="action-btn" id="clearChat" type="button" title="清空这场对话">
-          <i class="fas fa-trash-alt"></i>
+        <button class="action-btn" id="accountButton" type="button"
+          aria-label="账号" aria-controls="accountPanel" aria-haspopup="dialog"
+          aria-expanded="false">
+          <i class="fas fa-user" aria-hidden="true"></i>
+        </button>
+        <button class="action-btn" id="clearChat" type="button" title="清空这场对话"
+          aria-label="清空这场对话">
+          <i class="fas fa-trash-alt" aria-hidden="true"></i>
         </button>
       </div>
-    </div>
+    </header>
     <div class="messages-container" id="messagesContainer">
       <div class="message" id="greetingMessage">
         <div class="avatar ai-avatar">
-          <i class="fas fa-book-open"></i>
+          <i class="fas fa-book-open" aria-hidden="true"></i>
         </div>
         <div class="message-content">
           <div class="message-header">
@@ -75,15 +69,51 @@
       </div>
     </div>
     <div class="input-container">
+      <div class="tool-status" id="toolStatus" hidden aria-live="polite"></div>
       <button class="continue-btn" id="continueButton" type="button" hidden>Continue Working</button>
       <div class="input-box">
-        <textarea class="message-input" id="messageInput" placeholder="问一条中文规则" rows="1"></textarea>
+        <button class="attach-btn" id="attachButton" type="button" disabled
+          aria-label="附件" title="附件还没接上">
+          <i class="fas fa-paperclip" aria-hidden="true"></i>
+        </button>
+        <textarea class="message-input" id="messageInput" placeholder="问一条中文规则"
+          rows="1"></textarea>
         <button class="send-btn" id="sendButton" type="button" disabled>
-          <i class="fas fa-arrow-up"></i>
+          <i class="fas fa-arrow-up" aria-hidden="true"></i>
         </button>
       </div>
     </div>
-  </div>
+  </main>
+
+  <dialog class="account-dialog" id="accountPanel" aria-labelledby="accountDialogTitle">
+    <div class="account-dialog-head">
+      <div class="account-dialog-title" id="accountDialogTitle">账号</div>
+      <button class="action-btn" id="accountClose" type="button" aria-label="关闭账号面板">
+        <i class="fas fa-times" aria-hidden="true"></i>
+      </button>
+    </div>
+    <div class="account-panel">
+      <div id="loggedOut">
+        <input id="loginEmail" type="email" placeholder="邮箱" autocomplete="username">
+        <button id="sendCodeButton" type="button">发送验证码</button>
+        <input id="loginCode" type="text" inputmode="numeric"
+          placeholder="验证码" autocomplete="one-time-code">
+        <button id="verifyCodeButton" type="button">登录</button>
+        <a class="account-link" id="githubLogin" href="/api/auth/github/start">GitHub 登录</a>
+        <div class="account-status" id="loginStatus"></div>
+      </div>
+      <div id="loggedIn" hidden>
+        <div class="user-profile">
+          <div class="user-avatar">登</div>
+          <div>
+            <div class="account-name">已登录</div>
+            <div class="account-role" id="accountRole"></div>
+          </div>
+        </div>
+        <button id="logoutButton" type="button">登出</button>
+      </div>
+    </div>
+  </dialog>
   <script src="auth.js"></script>
   <script src="ask-view.js"></script>
   <script src="chat-dom.js"></script>
