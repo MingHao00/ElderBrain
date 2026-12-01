@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
 from agent_memory import MemoryArchive, memory_search
@@ -22,7 +22,7 @@ from modules.published_retrieval import (
 )
 from rag_search import PinnedIndex, SearchParents, rag_search
 from turn_run import ModelStep, TurnState
-from web_agent import SYSTEM_PROMPT, TOOL_RUN_LIMIT
+from web_agent import RULES_SKILL, SYSTEM_PROMPT, TOOL_RUN_LIMIT
 from web_tools import SearchClient, web_search
 
 ARG_SEP = "\x1f"
@@ -51,6 +51,7 @@ class ChatReply:
     text: str
     tool_name: str
     arguments: str
+    fragments: tuple[str, ...] = ()
 
 
 class ChatClient:
@@ -83,18 +84,52 @@ class LiveSession:
         self._archive = archive
         self._pending: dict[str, tuple[str, str]] = {}
         self._issued = 0
+        self._conversation_id = ""
 
     def step(self, state: TurnState) -> ModelStep:
         """问一次模型。已满 5 次就不再提供工具。"""
+        self._conversation_id = state.conversation_id
         allow_tools = len(state.tool_results) < TOOL_RUN_LIMIT
-        tools = _specs() if allow_tools else []
-        reply = self._chat.complete(_messages(state), tools)
+        reply = self._chat.complete(_messages(state), _offered(allow_tools))
+        return self._as_step(reply, allow_tools, state)
+
+    def stream_step(self, state: TurnState) -> Iterator[str | ModelStep]:
+        """有流式接口就逐片产出，否则一次完成。两条路径都记下对话号。
+
+        Args:
+            state: 当前轮，包含本场对话号。
+
+        Yields:
+            正文片段，最后一项是 ModelStep。
+        """
+        self._conversation_id = state.conversation_id
+        if not hasattr(self._chat, "stream_step"):
+            yield self.step(state)
+            return
+        yield from self._stream_chat(state)
+
+    def _stream_chat(self, state: TurnState) -> Iterator[str | ModelStep]:
+        allow_tools = len(state.tool_results) < TOOL_RUN_LIMIT
+        pieces: list[str] = []
+        reply = ChatReply("", "", "")
+        streamed = self._chat.stream_step(_messages(state), _offered(allow_tools))
+        for item in streamed:
+            if isinstance(item, str):
+                if item:
+                    pieces.append(item)
+                    yield item
+                continue
+            reply = item
+        stored = ChatReply(reply.text, reply.tool_name, reply.arguments, tuple(pieces))
+        yield self._as_step(stored, allow_tools, state)
+
+    def _as_step(self, reply: ChatReply, allow_tools: bool, state: TurnState) -> ModelStep:
         if not allow_tools or reply.tool_name not in TOOL_NAMES:
-            return _text_step(reply.text)
+            return _text_step(reply.text, reply.fragments)
         token = self._token()
         self._pending[token] = _stored_query(reply.arguments, state)
         name = f"{reply.tool_name}{ARG_SEP}{token}"
-        return ModelStep(reply.text, name)
+        return ModelStep(reply.text, name, reply.fragments)
 
     def run(self, raw_name: str) -> str:
         """执行这一步点名的工具。抓页不在名单里。"""
@@ -105,7 +140,7 @@ class LiveSession:
         if name == WEB_TOOL:
             return _clip(_web_text(query, self._search_client))
         if name == MEMORY_TOOL:
-            return _clip(_memory_text(self._archive, query))
+            return _clip(_memory_text(self._archive, self._conversation_id, query))
         return NO_TOOL
 
     def _token(self) -> str:
@@ -121,8 +156,66 @@ class QwenChat:
         messages: list[dict[str, str]],
         tools: list[dict[str, object]],
     ) -> ChatReply:
-        response = qwen_client().chat.completions.create(**_qwen_request(messages, tools))
-        return _from_response(response)
+        """聚合流式响应。请求失败时异常原样抛出。"""
+        pieces: list[str] = []
+        reply = ChatReply("", "", "")
+        for item in self.stream_step(messages, tools):
+            if isinstance(item, str):
+                pieces.append(item)
+                continue
+            reply = item
+        return ChatReply(reply.text, reply.tool_name, reply.arguments, tuple(pieces))
+
+    def stream_step(
+        self,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, object]],
+    ) -> Iterator[str | ChatReply]:
+        """打开流式响应，逐片产出正文，最后产出整步。
+
+        Args:
+            messages: 已经拼好的对话消息。
+            tools: 这一步允许的工具名单。空名单表示不再调用工具。
+
+        Yields:
+            正文片段，最后一项是 ChatReply。
+
+        Raises:
+            Exception: 请求失败时原样抛出。
+        """
+        response = qwen_client().chat.completions.create(
+            **_qwen_request(messages, tools, stream=True),
+        )
+        yield from _read_qwen_stream(response)
+
+
+class BoundTurn:
+    """同一场会话的模型。可以直接调用，也可以流式取一步。"""
+
+    def __init__(self, session: LiveSession) -> None:
+        self._session = session
+
+    def __call__(self, state: TurnState) -> ModelStep:
+        """按当前轮状态完成一步。
+
+        Args:
+            state: 用户消息、半截正文、工具结果和对话号。
+
+        Returns:
+            这一步的正文、可选工具名和片段。
+        """
+        return self._session.step(state)
+
+    def stream_step(self, state: TurnState) -> Iterator[str | ModelStep]:
+        """逐片产出正文，最后产出 ModelStep。
+
+        Args:
+            state: 用户消息、半截正文、工具结果和对话号。
+
+        Returns:
+            先是正文片段，最后一项是这一步。
+        """
+        return self._session.stream_step(state)
 
 
 def open_live_turn(
@@ -131,8 +224,8 @@ def open_live_turn(
     search_client: SearchClient,
     chat: ChatClient,
     archive: MemoryArchive | None = None,
-) -> tuple[Callable[[TurnState], ModelStep], Callable[[str], str]]:
-    """返回同一会话的模型和工具。"""
+) -> tuple[BoundTurn, Callable[[str], str]]:
+    """返回同一会话的模型和工具。模型既能整步调用，也有 stream_step。"""
     session = LiveSession(
         pinned,
         search_parents,
@@ -140,7 +233,7 @@ def open_live_turn(
         chat,
         archive if archive is not None else MemoryArchive(),
     )
-    return session.step, session.run
+    return BoundTurn(session), session.run
 
 
 def published_parents(retrieval: PublishedHybridSearch) -> SearchParents:
@@ -157,7 +250,7 @@ def published_parents(retrieval: PublishedHybridSearch) -> SearchParents:
 def _messages(state: TurnState) -> list[dict[str, str]]:
     question = state.user_messages[-1] if state.user_messages else ""
     rows = [
-        {"role": ROLE_SYSTEM, "content": SYSTEM_PROMPT},
+        {"role": ROLE_SYSTEM, "content": _system_content()},
         {"role": ROLE_USER, "content": question},
     ]
     for item in state.tool_results:
@@ -175,10 +268,20 @@ def _public_name(raw: str) -> str:
     return name
 
 
-def _text_step(text: str) -> ModelStep:
+def _system_content() -> str:
+    return f"{SYSTEM_PROMPT}\n{RULES_SKILL}"
+
+
+def _offered(allow_tools: bool) -> list[dict[str, object]]:
+    if allow_tools:
+        return _specs()
+    return []
+
+
+def _text_step(text: str, fragments: tuple[str, ...] = ()) -> ModelStep:
     if not text.strip():
         raise ValueError(EMPTY_REPLY)
-    return ModelStep(text, None)
+    return ModelStep(text, None, fragments)
 
 
 def _stored_query(arguments: str, state: TurnState) -> tuple[str, str]:
@@ -231,6 +334,7 @@ def _web_text(query: str, client: SearchClient) -> str:
 def _qwen_request(
     messages: list[dict[str, str]],
     tools: list[dict[str, object]],
+    stream: bool = False,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
         "model": QWEN_MODEL,
@@ -239,13 +343,15 @@ def _qwen_request(
         "messages": messages,
         "extra_body": qwen_body(),
     }
+    if stream:
+        payload["stream"] = True
     if not tools:
         return payload
     return {**payload, "tools": tools, "tool_choice": TOOL_CHOICE_AUTO}
 
 
-def _memory_text(archive: MemoryArchive, query: str) -> str:
-    found = memory_search(archive, "", query)
+def _memory_text(archive: MemoryArchive, conversation_id: str, query: str) -> str:
+    found = memory_search(archive, conversation_id, query)
     if not found:
         return NO_MEMORY
     return json.dumps(found, ensure_ascii=False)
@@ -280,16 +386,60 @@ def _spec(name: str, description: str) -> dict[str, object]:
     }
 
 
-def _from_response(response: object) -> ChatReply:
-    choices = getattr(response, "choices", None) or []
-    message = choices[0].message if choices else None
-    if message is None:
-        return ChatReply("", "", "")
-    calls = getattr(message, "tool_calls", None) or []
-    text = message.content if isinstance(message.content, str) else ""
+def _read_qwen_stream(stream: object) -> Iterator[str | ChatReply]:
+    parts: list[str] = []
+    calls: dict[int, dict[str, str]] = {}
+    for chunk in stream:
+        delta = _chunk_delta(chunk)
+        if delta is None:
+            continue
+        text = _delta_text(delta)
+        if text:
+            parts.append(text)
+            yield text
+        _take_tool_calls(delta, calls)
+    yield _reply_from_parts("".join(parts), calls)
+
+
+def _chunk_delta(chunk: object) -> object | None:
+    choices = getattr(chunk, "choices", None) or []
+    if not choices:
+        return None
+    return getattr(choices[0], "delta", None)
+
+
+def _delta_text(delta: object) -> str:
+    content = getattr(delta, "content", None)
+    if isinstance(content, str):
+        return content
+    return ""
+
+
+def _take_tool_calls(delta: object, calls: dict[int, dict[str, str]]) -> None:
+    raw = getattr(delta, "tool_calls", None)
+    if not raw:
+        return
+    for item in raw:
+        _merge_tool_call(item, calls)
+
+
+def _merge_tool_call(item: object, calls: dict[int, dict[str, str]]) -> None:
+    index = getattr(item, "index", 0) or 0
+    slot = calls.setdefault(int(index), {"name": "", "arguments": ""})
+    function = getattr(item, "function", None)
+    if function is None:
+        return
+    name = getattr(function, "name", None)
+    arguments = getattr(function, "arguments", None)
+    if isinstance(name, str) and name:
+        slot["name"] = name
+    if isinstance(arguments, str) and arguments:
+        slot["arguments"] += arguments
+
+
+def _reply_from_parts(text: str, calls: dict[int, dict[str, str]]) -> ChatReply:
     if not calls:
         return ChatReply(text, "", "")
-    function = calls[0].function
-    arguments = function.arguments if isinstance(function.arguments, str) else "{}"
-    name = function.name if isinstance(function.name, str) else ""
-    return ChatReply(text, name, arguments)
+    first = calls[min(calls)]
+    arguments = first["arguments"] or "{}"
+    return ChatReply(text, first["name"], arguments)

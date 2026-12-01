@@ -62,14 +62,19 @@ class TurnState:
     user_messages: tuple[str, ...]
     partial_text: str
     tool_results: tuple[ToolObservation, ...]
+    conversation_id: str = ""
 
 
 @dataclass(frozen=True)
 class ModelStep:
-    """模型这一步的半截正文。tool_name 为空表示不调用工具。"""
+    """模型这一步的半截正文。tool_name 为空表示不调用工具。
+
+    fragments 为空时，调用方把 partial_text 当成一段。
+    """
 
     partial_text: str
     tool_name: str | None
+    fragments: tuple[str, ...] = ()
 
 
 class CheckpointStore(Protocol):

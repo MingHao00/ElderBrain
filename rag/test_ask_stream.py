@@ -46,10 +46,11 @@ from turn_run import ModelStep, TurnCheckpoint
 from web_app import build_web_app
 
 PRIOR_MESSAGES = 2
+REWRITTEN_TEXT = "改写后的正文"
 
 
 def test_round_streams_delta_replace_and_done_without_tool_bits() -> None:
-    """正文先流出，变成工具调用时替换，工具返回后再补一段并结束。"""
+    """正文按片段流出。工具前后有状态，接在后面的正文不再整段替换。"""
     steps = [
         ModelStep(FIRST_TEXT, f"{TOOL_NAME} {TOOL_PARAM}"),
         ModelStep(FINAL_TEXT, None),
@@ -70,11 +71,19 @@ def test_round_streams_delta_replace_and_done_without_tool_bits() -> None:
     blob = response.content.decode("utf-8")
     assert response.status_code == HTTP_OK
     assert "text/event-stream" in response.headers["content-type"]
-    assert [name for name, _payload in events] == ["delta", "replace", "delta", "done"]
+    assert [name for name, _payload in events] == [
+        "delta",
+        "status",
+        "status",
+        "delta",
+        "done",
+    ]
     assert events[0][1] == {"text": FIRST_TEXT}
-    assert events[1][1] == {"text": FIRST_TEXT}
-    assert events[2][1] == {"text": SUFFIX_TEXT}
-    assert events[3][1] == {"text": FINAL_TEXT}
+    assert events[1][1] == {"text": "正在调用工具"}
+    assert events[2][1] == {"text": "正在写回答"}
+    assert events[3][1] == {"text": SUFFIX_TEXT}
+    assert events[4][1] == {"text": FINAL_TEXT}
+    assert "replace" not in [name for name, _payload in events]
     assert TOOL_NAME not in blob
     assert TOOL_PARAM not in blob
     assert HOLD_RESULT not in blob
@@ -242,10 +251,11 @@ def _assert_paused(
     assert paused.status_code == HTTP_OK
     assert status == HTTP_OK
     assert "text/event-stream" in kind
-    assert [name for name, _payload in events] == ["delta", "replace", "paused"]
+    assert [name for name, _payload in events] == ["delta", "status", "paused"]
     assert events[0][1] == {"text": FIRST_TEXT}
-    assert events[1][1] == {"text": FIRST_TEXT}
+    assert events[1][1] == {"text": "正在调用工具"}
     assert events[2][1] == {"partial": FIRST_TEXT}
+    assert "replace" not in [name for name, _payload in events]
     assert TOOL_NAME not in blob
     assert TOOL_PARAM not in blob
     assert HOLD_RESULT not in blob
@@ -253,6 +263,89 @@ def _assert_paused(
     assert opened.json()["partial"] == FIRST_TEXT
     assert len(opened.json()["messages"]) == len(before.json()["messages"])
     assert all(item["text"] != FIRST_TEXT for item in opened.json()["messages"])
+
+
+def test_two_fragments_in_one_step_emit_two_deltas() -> None:
+    """同一步的两段正文各发一次 delta，不把整段再替换一遍。"""
+    steps = [ModelStep(FINAL_TEXT, None, (FIRST_TEXT, SUFFIX_TEXT))]
+    events = _ask_events(steps, "ask-fragments@example.com")
+    assert [name for name, _payload in events] == ["delta", "delta", "done"]
+    assert events[0][1] == {"text": FIRST_TEXT}
+    assert events[1][1] == {"text": SUFFIX_TEXT}
+    assert events[2][1] == {"text": FINAL_TEXT}
+
+
+def test_rewritten_body_emits_replace() -> None:
+    """新正文不是接在旧正文后面时，用 replace 换掉整段。"""
+    steps = [
+        ModelStep(FIRST_TEXT, TOOL_NAME),
+        ModelStep(REWRITTEN_TEXT, None),
+    ]
+    events = _ask_events(steps, "ask-rewrite@example.com")
+    assert [name for name, _payload in events] == [
+        "delta",
+        "status",
+        "status",
+        "replace",
+        "done",
+    ]
+    assert events[3][1] == {"text": REWRITTEN_TEXT}
+    assert events[4][1] == {"text": REWRITTEN_TEXT}
+
+
+def test_known_tools_status_hides_internal_names() -> None:
+    """已知工具只显示公开状态，参数和内部名不进事件。"""
+    steps = [
+        ModelStep("甲", "rag_search\x1f9"),
+        ModelStep("甲乙", "web_search hidden-param"),
+        ModelStep("甲乙丙", "fetch_page"),
+        ModelStep("甲乙丙丁", None),
+    ]
+    events, blob = _ask_events_and_blob(steps, "ask-status@example.com")
+    statuses = [payload["text"] for name, payload in events if name == "status"]
+    deltas = [payload["text"] for name, payload in events if name == "delta"]
+    assert statuses == [
+        "检索规则",
+        "正在写回答",
+        "搜索",
+        "正在写回答",
+        "抓页",
+        "正在写回答",
+    ]
+    assert deltas == ["甲", "乙", "丙", "丁"]
+    assert "replace" not in [name for name, _payload in events]
+    assert "rag_search" not in blob
+    assert "web_search" not in blob
+    assert "fetch_page" not in blob
+    assert "hidden-param" not in blob
+
+
+def test_stream_step_emits_each_piece_before_the_step_ends() -> None:
+    """有 stream_step 时，片段在整步返回前就作为 delta 发出。"""
+    model = _PieceModel()
+    events = _ask_with_model(model, ReadyTool(HOLD_RESULT), "ask-pieces@example.com")
+    assert [name for name, _payload in events] == ["delta", "delta", "done"]
+    assert events[0][1] == {"text": FIRST_TEXT}
+    assert events[1][1] == {"text": SUFFIX_TEXT}
+    assert events[2][1] == {"text": FINAL_TEXT}
+    assert model.calls == 1
+
+
+def test_model_sees_conversation_id() -> None:
+    """构造给模型的状态带上这一场的对话号。"""
+    model = ScriptModel([ModelStep(FINAL_TEXT, None)])
+    with opened_auth() as auth:
+        owner, headers = session_headers(auth, "ask-conversation@example.com")
+        conversation_id = seed_conversation(auth, owner.user_id)
+        app = build_web_app(IdleRag(), auth, model, ReadyTool(HOLD_RESULT))
+        with TestClient(app) as client:
+            response = client.post(
+                PATH_ASK,
+                content=_body(_ask_body(conversation_id)),
+                headers=headers,
+            )
+    assert response.status_code == HTTP_OK
+    assert model.seen[0].conversation_id == conversation_id
 
 
 def _assert_continued(model: ScriptModel, continued: object, finished: object) -> None:
@@ -271,6 +364,64 @@ def _assert_continued(model: ScriptModel, continued: object, finished: object) -
     texts = [item["text"] for item in finished.json()["messages"]]
     assert FINAL_TEXT in texts
     assert SNEAKY_QUESTION not in texts
+
+
+class _PieceModel:
+    """按片段交出正文，最后才给整步。直接调用就算走错了路径。"""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, state: object) -> ModelStep:
+        del state
+        raise AssertionError("有 stream_step 时不应整步调用")
+
+    def stream_step(self, state: object):
+        del state
+        self.calls += 1
+        yield FIRST_TEXT
+        yield SUFFIX_TEXT
+        yield ModelStep(FINAL_TEXT, None, (FIRST_TEXT, SUFFIX_TEXT))
+
+
+def _ask_events(steps: list[ModelStep], email: str) -> list[tuple[str, dict[str, object]]]:
+    events, _blob = _ask_events_and_blob(steps, email)
+    return events
+
+
+def _ask_events_and_blob(
+    steps: list[ModelStep],
+    email: str,
+) -> tuple[list[tuple[str, dict[str, object]]], str]:
+    events, blob = _post_ask(ScriptModel(steps), ReadyTool(HOLD_RESULT), email)
+    return events, blob
+
+
+def _ask_with_model(
+    model: object,
+    tool: ReadyTool,
+    email: str,
+) -> list[tuple[str, dict[str, object]]]:
+    events, _blob = _post_ask(model, tool, email)
+    return events
+
+
+def _post_ask(
+    model: object,
+    tool: ReadyTool,
+    email: str,
+) -> tuple[list[tuple[str, dict[str, object]]], str]:
+    with opened_auth() as auth:
+        _account, headers = session_headers(auth, email)
+        app = build_web_app(IdleRag(), auth, model, tool)
+        with TestClient(app) as client:
+            response = client.post(
+                PATH_ASK,
+                content=_body({"question": QUESTION}),
+                headers=headers,
+            )
+    assert response.status_code == HTTP_OK
+    return parse_sse(response.content), response.content.decode("utf-8")
 
 
 def _body(payload: dict[str, object]) -> bytes:

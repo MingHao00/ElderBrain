@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 from agent_memory import MemoryArchive
 from live_turn import (
@@ -12,12 +13,13 @@ from live_turn import (
     WEB_TOOL,
     ChatReply,
     LiveSession,
+    QwenChat,
     open_live_turn,
 )
 from modules.data_preparation import RagPiece
 from rag_search import PinnedIndex
-from turn_run import ToolObservation, TurnState
-from web_agent import TOOL_RUN_LIMIT
+from turn_run import ModelStep, ToolObservation, TurnState
+from web_agent import RULES_SKILL, SYSTEM_PROMPT, TOOL_RUN_LIMIT
 
 PARENT_TEXT = "射程 150 尺。"
 ENTRY_ID = "fireball"
@@ -25,6 +27,12 @@ QUESTION = "火球术射程是多少"
 QUERY = "火球术 射程"
 FINAL_TEXT = "火球术射程见原文。"
 VERSION = "idx-test"
+THIS_CONVERSATION = "conv-this"
+OTHER_CONVERSATION = "conv-other"
+THIS_MEMORY = "本场记下的火球术射程"
+OTHER_MEMORY = "别场记下的火球术射程"
+STREAM_HEAD = "火球"
+STREAM_TAIL = "术射程见原文。"
 
 
 class ScriptChat:
@@ -109,6 +117,101 @@ def test_web_search_without_a_key_does_not_call_the_client(monkeypatch) -> None:
     assert found == "没有网页结果。"
 
 
+def test_memory_search_returns_only_this_conversation() -> None:
+    """存档里有两场原文时，工具只返回本场命中的那一条。"""
+    archive = MemoryArchive([
+        (THIS_CONVERSATION, THIS_MEMORY),
+        (OTHER_CONVERSATION, OTHER_MEMORY),
+    ])
+    stepped = _memory_hit(archive, stream=False)
+    streamed = _memory_hit(archive, stream=True)
+    assert THIS_MEMORY in stepped
+    assert OTHER_MEMORY not in stepped
+    assert THIS_MEMORY in streamed
+    assert OTHER_MEMORY not in streamed
+
+
+def test_system_message_includes_prompt_and_rules_skill() -> None:
+    """送给模型的系统消息同时包含通用助手提示和规则技能。"""
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    model, _tool = open_live_turn(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+    )
+    model(TurnState((QUESTION,), "", ()))
+    content = chat.messages[0]["content"]
+    assert content.startswith(SYSTEM_PROMPT)
+    assert RULES_SKILL in content
+
+
+def test_script_chat_stream_step_uses_complete() -> None:
+    """脚本模型没有流式接口时，stream_step 仍一次完成。"""
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    model, _tool = open_live_turn(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+    )
+    items = list(model.stream_step(TurnState((QUESTION,), "", ())))
+    assert len(chat.tool_lists) == 1
+    assert isinstance(items[-1], ModelStep)
+    assert items[-1].partial_text == FINAL_TEXT
+    assert not any(isinstance(item, str) for item in items[:-1])
+
+
+def test_qwen_stream_collects_fragments_without_network(monkeypatch) -> None:
+    """千问打开流式请求，正文片段写进 ModelStep，不连接真实接口。"""
+    seen: dict[str, object] = {}
+    chunks = [_content_chunk(STREAM_HEAD), _content_chunk(STREAM_TAIL)]
+    monkeypatch.setattr("live_turn.qwen_client", lambda: _fake_qwen(chunks, seen))
+    chat = QwenChat()
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+    )
+    items = list(session.stream_step(TurnState((QUESTION,), "", ())))
+    step = items[-1]
+    assert seen["stream"] is True
+    assert items[0] == STREAM_HEAD
+    assert items[1] == STREAM_TAIL
+    assert isinstance(step, ModelStep)
+    assert step.fragments == (STREAM_HEAD, STREAM_TAIL)
+    assert step.partial_text == FINAL_TEXT
+    assert step.tool_name is None
+
+
+def test_qwen_stream_keeps_the_tool_call(monkeypatch) -> None:
+    """流式工具调用仍能点名检索，文本片段单独留下。"""
+    seen: dict[str, object] = {}
+    chunks = [
+        _content_chunk("先看规则。"),
+        _tool_chunk(0, RAG_TOOL, ""),
+        _tool_chunk(0, None, json.dumps({"query": QUERY})),
+    ]
+    monkeypatch.setattr("live_turn.qwen_client", lambda: _fake_qwen(chunks, seen))
+    chat = QwenChat()
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+    )
+    items = list(session.stream_step(TurnState((QUESTION,), "", ())))
+    step = items[-1]
+    assert seen["stream"] is True
+    assert isinstance(step, ModelStep)
+    assert step.fragments == ("先看规则。",)
+    assert step.tool_name is not None
+    assert step.tool_name.startswith(RAG_TOOL + ARG_SEP)
+
+
 def test_memory_search_without_a_conversation_is_empty() -> None:
     chat = ScriptChat([
         ChatReply("", MEMORY_TOOL, json.dumps({"query": QUERY})),
@@ -123,6 +226,48 @@ def test_memory_search_without_a_conversation_is_empty() -> None:
     step = session.step(TurnState((QUESTION,), "", ()))
     assert step.tool_name is not None
     assert session.run(step.tool_name) == "这个对话还没有换下的原文。"
+
+
+def _memory_hit(archive: MemoryArchive, stream: bool) -> str:
+    chat = ScriptChat([
+        ChatReply("", MEMORY_TOOL, json.dumps({"query": "火球术"})),
+    ])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        archive,
+    )
+    state = TurnState((QUESTION,), "", (), THIS_CONVERSATION)
+    if stream:
+        step = list(session.stream_step(state))[-1]
+    else:
+        step = session.step(state)
+    assert isinstance(step, ModelStep)
+    assert step.tool_name is not None
+    return session.run(step.tool_name)
+
+
+def _fake_qwen(chunks: list[object], seen: dict[str, object]) -> SimpleNamespace:
+    def create(**kwargs: object) -> object:
+        seen["stream"] = kwargs.get("stream")
+        return iter(chunks)
+
+    completions = SimpleNamespace(create=create)
+    return SimpleNamespace(chat=SimpleNamespace(completions=completions))
+
+
+def _content_chunk(text: str) -> SimpleNamespace:
+    delta = SimpleNamespace(content=text, tool_calls=None)
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
+
+
+def _tool_chunk(index: int, name: str | None, arguments: str) -> SimpleNamespace:
+    function = SimpleNamespace(name=name, arguments=arguments)
+    call = SimpleNamespace(index=index, function=function)
+    delta = SimpleNamespace(content=None, tool_calls=[call])
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta)])
 
 
 def _parents(seen: list[str]):

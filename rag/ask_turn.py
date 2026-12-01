@@ -1,4 +1,4 @@
-"""把一轮模型步骤收成 SSE。工具名和工具结果不进事件。"""
+"""把一轮模型步骤收成 SSE。工具名、参数和工具结果不进事件。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from ask_runtime import (
     EVENT_ERROR,
     EVENT_PAUSED,
     EVENT_REPLACE,
+    EVENT_STATUS,
     LEGACY_DONE,
     LEGACY_SENTENCE,
     LEGACY_VERSION,
@@ -29,6 +30,14 @@ from turn_run import TOOL_CONTENT_TYPE, ModelStep, ToolObservation, TurnCheckpoi
 _TEXT = "text"
 _PARTIAL = "partial"
 _DETAIL = "detail"
+STATUS_WRITING = "正在写回答"
+STATUS_CALLING = "正在调用工具"
+TOOL_NAME_SPLIT = "\x1f"
+STATUS_BY_TOOL = (
+    ("rag_search", "检索规则"),
+    ("web_search", "搜索"),
+    ("fetch_page", "抓页"),
+)
 
 
 def iter_legacy(ready: AskReady) -> Iterator[fastapi.sse.ServerSentEvent]:
@@ -63,13 +72,13 @@ def _steps(ready: AskReady) -> Iterator[fastapi.sse.ServerSentEvent]:
         if _paused(ready):
             yield from _emit_pause(ready, visible, messages, tools)
             return
-        step = model(_state(messages, visible, tools))
+        state = _state(ready, messages, visible, tools)
+        visible, step = yield from _take_step(model, state, visible)
         if not step.tool_name:
-            yield from _finish(ready, visible, step.partial_text, messages)
+            yield from _finish(ready, visible, messages)
             return
-        previous = visible
-        visible = _shown(previous, step)
-        yield from _tool_events(previous, visible)
+        # 工具名和参数不能进事件，页面只看到这一拍的公开状态。
+        yield _sse(EVENT_STATUS, {_TEXT: _tool_status(step.tool_name)})
         if _paused(ready):
             yield from _emit_pause(ready, visible, messages, tools)
             return
@@ -78,48 +87,91 @@ def _steps(ready: AskReady) -> Iterator[fastapi.sse.ServerSentEvent]:
             yield from _emit_pause(ready, visible, messages, tools)
             return
         tools = tools + (ToolObservation(step.tool_name, found),)
+        yield _sse(EVENT_STATUS, {_TEXT: STATUS_WRITING})
 
 
-def _shown(visible: str, step: ModelStep) -> str:
-    fragment = step.partial_text
-    if not fragment:
-        return visible
-    if not visible or fragment.startswith(visible):
-        return fragment
-    return visible + fragment
-
-
-def _tool_events(
-    previous: str,
+def _take_step(
+    model: object,
+    state: TurnState,
     visible: str,
 ) -> Iterator[fastapi.sse.ServerSentEvent]:
-    extra = _added(previous, visible)
-    if extra:
-        yield _sse(EVENT_DELTA, {_TEXT: extra})
-    yield _sse(EVENT_REPLACE, {_TEXT: visible})
+    if hasattr(model, "stream_step"):
+        shown, step = yield from _streamed(model, state, visible)
+        return shown, step
+    step = _called(model, state)
+    shown = yield from _emit_planned(visible, step)
+    return shown, step
+
+
+def _called(model: object, state: TurnState) -> ModelStep:
+    if not callable(model):
+        raise RuntimeError(ERR_ANSWER_FAILED)
+    step = model(state)
+    if isinstance(step, ModelStep):
+        return step
+    raise RuntimeError(ERR_ANSWER_FAILED)
+
+
+def _streamed(
+    model: object,
+    state: TurnState,
+    visible: str,
+) -> Iterator[fastapi.sse.ServerSentEvent]:
+    pieces: list[str] = []
+    found: ModelStep | None = None
+    for item in _stream_items(model, state):
+        if isinstance(item, str):
+            if item:
+                pieces.append(item)
+                yield _sse(EVENT_DELTA, {_TEXT: item})
+            continue
+        if isinstance(item, ModelStep):
+            found = item
+    step = _require_step(found)
+    if not pieces:
+        shown = yield from _emit_planned(visible, step)
+        return shown, step
+    shown, extra = _after_pieces(visible, step, tuple(pieces))
+    yield from _yield_events(extra)
+    return shown, step
+
+
+def _stream_items(model: object, state: TurnState) -> Iterator[object]:
+    stream = getattr(model, "stream_step")
+    yield from stream(state)
+
+
+def _require_step(found: ModelStep | None) -> ModelStep:
+    if found is None:
+        raise RuntimeError(ERR_ANSWER_FAILED)
+    return found
+
+
+def _emit_planned(
+    visible: str,
+    step: ModelStep,
+) -> Iterator[fastapi.sse.ServerSentEvent]:
+    shown, events = _step_plan(visible, step)
+    yield from _yield_events(events)
+    return shown
+
+
+def _yield_events(
+    events: tuple[tuple[str, str], ...],
+) -> Iterator[fastapi.sse.ServerSentEvent]:
+    for kind, text in events:
+        yield _sse(kind, {_TEXT: text})
 
 
 def _finish(
     ready: AskReady,
     visible: str,
-    final: str,
     messages: tuple[str, ...],
 ) -> Iterator[fastapi.sse.ServerSentEvent]:
-    extra = _added(visible, final)
-    if extra:
-        yield _sse(EVENT_DELTA, {_TEXT: extra})
-    _commit(ready, messages, final)
+    _commit(ready, messages, visible)
     ready.runtime.store.delete(thread_of(ready.conversation_id))
     ready.runtime.gate.end(ready.held_id)
-    yield _sse(EVENT_DONE, {_TEXT: final})
-
-
-def _added(visible: str, final: str) -> str:
-    if not final or final == visible:
-        return ""
-    if visible and final.startswith(visible):
-        return final[len(visible) :]
-    return final
+    yield _sse(EVENT_DONE, {_TEXT: visible})
 
 
 def _await_tool(ready: AskReady, name: str) -> str | None:
@@ -214,11 +266,128 @@ def _paused(ready: AskReady) -> bool:
 
 
 def _state(
+    ready: AskReady,
     messages: tuple[str, ...],
     visible: str,
     tools: tuple[ToolObservation, ...],
 ) -> TurnState:
-    return TurnState(user_messages=messages, partial_text=visible, tool_results=tools)
+    return TurnState(
+        user_messages=messages,
+        partial_text=visible,
+        tool_results=tools,
+        conversation_id=ready.conversation_id,
+    )
+
+
+def _step_plan(
+    visible: str,
+    step: ModelStep,
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    pieces = _pieces(step)
+    full = step.partial_text or "".join(pieces)
+    # 新正文不是接在旧正文后面时，替换整段，避免两段叠在一起。
+    if _rewritten(visible, full):
+        return full, ((EVENT_REPLACE, full),)
+    deltas = _fresh_deltas(visible, pieces, full)
+    return _shown_text(visible, full, deltas), _delta_events(deltas)
+
+
+def _pieces(step: ModelStep) -> tuple[str, ...]:
+    if step.fragments:
+        return step.fragments
+    if step.partial_text:
+        return (step.partial_text,)
+    return ()
+
+
+def _rewritten(visible: str, full: str) -> bool:
+    if not visible or not full:
+        return False
+    return not full.startswith(visible)
+
+
+def _fresh_deltas(
+    visible: str,
+    pieces: tuple[str, ...],
+    full: str,
+) -> tuple[str, ...]:
+    joined = "".join(pieces)
+    if joined == full:
+        return _suffix_of(visible, pieces)
+    if visible + joined == full:
+        return tuple(piece for piece in pieces if piece)
+    if full.startswith(visible):
+        extra = full[len(visible):]
+        return (extra,) if extra else ()
+    return tuple(piece for piece in pieces if piece)
+
+
+def _suffix_of(visible: str, pieces: tuple[str, ...]) -> tuple[str, ...]:
+    cursor = ""
+    found: list[str] = []
+    for piece in pieces:
+        extra, cursor = _piece_extra(visible, cursor, piece)
+        if extra:
+            found.append(extra)
+    return tuple(found)
+
+
+def _piece_extra(visible: str, cursor: str, piece: str) -> tuple[str, str]:
+    if not piece:
+        return "", cursor
+    previous = cursor
+    cursor = cursor + piece
+    if len(cursor) <= len(visible):
+        return "", cursor
+    start = max(len(visible) - len(previous), 0)
+    return piece[start:], cursor
+
+
+def _shown_text(visible: str, full: str, deltas: tuple[str, ...]) -> str:
+    if not full:
+        return visible
+    if not visible or full.startswith(visible):
+        return full
+    return visible + "".join(deltas)
+
+
+def _delta_events(deltas: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    return tuple((EVENT_DELTA, text) for text in deltas if text)
+
+
+def _after_pieces(
+    visible: str,
+    step: ModelStep,
+    pieces: tuple[str, ...],
+) -> tuple[str, tuple[tuple[str, str], ...]]:
+    added = "".join(pieces)
+    appended = visible + added
+    full = step.partial_text or appended
+    if _stream_keeps(visible, full, added, appended):
+        shown = appended
+        if not visible or full.startswith(visible):
+            shown = full
+        gap = ""
+        if shown.startswith(appended):
+            gap = shown[len(appended):]
+        if gap:
+            return shown, ((EVENT_DELTA, gap),)
+        return shown, ()
+    return full, ((EVENT_REPLACE, full),)
+
+
+def _stream_keeps(visible: str, full: str, added: str, appended: str) -> bool:
+    if not visible or full.startswith(visible):
+        return True
+    return full in {added, appended}
+
+
+def _tool_status(raw_name: str) -> str:
+    head = raw_name.split(TOOL_NAME_SPLIT, 1)[0].split(" ", 1)[0]
+    for name, label in STATUS_BY_TOOL:
+        if head == name:
+            return label
+    return STATUS_CALLING
 
 
 def _rows(body: bytes) -> list[dict[str, object]]:

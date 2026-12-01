@@ -20,7 +20,7 @@ from rag_search import ParentHit, PinnedIndex, SearchParents, rag_search
 from web_tools import SEARCH_LIMIT, SearchClient
 
 import web_agent
-from web_agent import SYSTEM_PROMPT, TOOL_RUN_LIMIT, build_web_agent
+from web_agent import RULES_SKILL, SYSTEM_PROMPT, TOOL_RUN_LIMIT, build_web_agent
 
 RAG_TOOL = "rag_search"
 WEB_TOOL = "web_search"
@@ -49,9 +49,14 @@ THREAD_REPEAT = "thread-repeat-rag"
 THREAD_BLANK = "thread-blank-query"
 RECURSION_LIMIT = 40
 EXPECTED_PROMPT = (
-    "先检索已发布规则，只依据父节里的原文。"
-    "库里没有就说明不是来自数据库，再搜索网页。"
+    "你是通用助手。"
+    "规则检索、网页搜索和本场原文检索由你判断。"
     "工具合计最多 5 次。写出不含工具调用的正文后停止。"
+)
+EXPECTED_RULES = (
+    "用户在问龙与地下城的规则、法术、职业或怪物数据时，"
+    "先调用 rag_search，依据返回的父节原文回答。"
+    "库里没有就说明不是来自规则库，再考虑网页搜索。"
 )
 BLOCKED_CALL_COUNT = TOOL_RUN_LIMIT + 1
 QUERY_PREFIX = "q"
@@ -158,6 +163,7 @@ def test_search_then_web_then_answer() -> None:
     ])
     result = _run(model, parents, client, QUESTION, THREAD_BOTH)
     assert SYSTEM_PROMPT == EXPECTED_PROMPT
+    assert RULES_SKILL == EXPECTED_RULES
     assert EXPECTED_PROMPT in model.system_prompts
     assert model.bound_names == [RAG_TOOL, WEB_TOOL, MEMORY_TOOL]
     assert parents.calls == [(RAG_QUERY, PINNED_VERSION)]

@@ -14,6 +14,7 @@ from fastapi.responses import Response
 from turn_run import CheckpointStore, ToolObservation, TurnCheckpoint, TurnModel, TurnTool
 
 EVENT_DELTA = "delta"
+EVENT_STATUS = "status"
 EVENT_REPLACE = "replace"
 EVENT_PAUSED = "paused"
 EVENT_DONE = "done"

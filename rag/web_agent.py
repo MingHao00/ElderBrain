@@ -23,9 +23,14 @@ import web_tools
 TOOL_RUN_LIMIT = 5
 TOOL_LIMIT_EXIT: Literal["continue", "error", "end"] = "continue"
 SYSTEM_PROMPT = (
-    "先检索已发布规则，只依据父节里的原文。"
-    "库里没有就说明不是来自数据库，再搜索网页。"
+    "你是通用助手。"
+    "规则检索、网页搜索和本场原文检索由你判断。"
     "工具合计最多 5 次。写出不含工具调用的正文后停止。"
+)
+RULES_SKILL = (
+    "用户在问龙与地下城的规则、法术、职业或怪物数据时，"
+    "先调用 rag_search，依据返回的父节原文回答。"
+    "库里没有就说明不是来自规则库，再考虑网页搜索。"
 )
 ENTRY_ID_FIELD = "entry_id"
 TITLE_FIELD = "title"
