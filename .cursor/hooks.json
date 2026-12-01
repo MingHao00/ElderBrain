@@ -5,18 +5,70 @@
       {
         "command": "node .cursor/hooks/session-record.js",
         "timeout": 180
+      },
+      {
+        "command": "E:\\ProgramData\\anaconda3.1\\Python.exe Hook/prompt_injection_guard.py",
+        "matcher": "UserPromptSubmit",
+        "failClosed": false,
+        "timeout": 10
       }
     ],
-    "stop": [
+    "beforeShellExecution": [
       {
-        "command": "node .cursor/hooks/session-record.js",
-        "timeout": 15
+        "command": "node .cursor/hooks/git-push-reminder.js",
+        "matcher": "git\\s+push"
+      },
+      {
+        "command": "E:\\ProgramData\\anaconda3.1\\Python.exe Hook/shell_guard.py",
+        "failClosed": false,
+        "timeout": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "E:\\ProgramData\\anaconda3.1\\Python.exe Hook/sensitive_file_guard.py",
+        "matcher": "Read|Write|StrReplace|EditNotebook|Delete",
+        "failClosed": false,
+        "timeout": 10
+      }
+    ],
+    "beforeReadFile": [
+      {
+        "command": "E:\\ProgramData\\anaconda3.1\\Python.exe Hook/sensitive_file_guard.py",
+        "matcher": "Read",
+        "failClosed": false,
+        "timeout": 10
+      }
+    ],
+    "preCompact": [
+      {
+        "command": "node .cursor/hooks/breakpoint.js",
+        "failClosed": false,
+        "timeout": 120
+      },
+      {
+        "command": "node .cursor/hooks/run-legacy.js pre-compact.js"
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "node .cursor/hooks/breakpoint.js",
+        "failClosed": false,
+        "timeout": 10
       }
     ],
     "sessionStart": [
       {
+        "command": "node .cursor/hooks/breakpoint.js",
+        "failClosed": false,
+        "timeout": 60
+      },
+      {
         "command": "node .cursor/hooks/session-record.js",
         "timeout": 180
+      },
+      {
+        "command": "node .cursor/hooks/run-legacy.js session-start.js"
       }
     ],
     "workspaceOpen": [
@@ -27,8 +79,54 @@
     ],
     "sessionEnd": [
       {
+        "command": "node .cursor/hooks/breakpoint.js",
+        "failClosed": false,
+        "timeout": 120
+      },
+      {
         "command": "node .cursor/hooks/session-record.js",
         "timeout": 120
+      },
+      {
+        "command": "node .cursor/hooks/run-legacy.js session-end.js"
+      },
+      {
+        "command": "node .cursor/hooks/run-legacy.js evaluate-session.js",
+        "timeout": 120
+      },
+      {
+        "command": "E:\\ProgramData\\anaconda3.1\\Python.exe Hook/token_usage_tracker.py",
+        "failClosed": false,
+        "timeout": 15
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "node .cursor/hooks/pr-url.js",
+        "matcher": "gh\\s+pr\\s+create"
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "node .cursor/hooks/prettier-format.js"
+      },
+      {
+        "command": "node .cursor/hooks/tsc-check.js"
+      },
+      {
+        "command": "node .cursor/hooks/console-log-after-edit.js"
+      }
+    ],
+    "stop": [
+      {
+        "command": "node .cursor/hooks/session-record.js",
+        "timeout": 15
+      },
+      {
+        "command": "node .cursor/hooks/console-log-stop.js"
+      },
+      {
+        "command": "node .cursor/hooks/run-legacy.js suggest-compact.js"
       }
     ]
   }

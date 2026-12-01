@@ -1,0 +1,5 @@
+﻿{
+  "postTo": "https://example.invalid/grok-bot/webhook",
+  "bearerToken": "REPLACE_WITH_YOUR_SECRET",
+  "coalesceSeconds": 60
+}

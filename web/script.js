@@ -37,7 +37,11 @@ document.querySelector(".new-chat-btn").addEventListener("click", startNewChat);
 document.getElementById("clearChat").addEventListener("click", clearCurrent);
 chatHistory.addEventListener("click", onHistoryClick);
 syncButtons();
-boot();
+if (window.elderbrainSessionReady) {
+  boot();
+} else {
+  document.addEventListener("elderbrain-session", boot);
+}
 function onInput() {
   messageInput.style.height = "auto";
   messageInput.style.height = messageInput.scrollHeight + "px";

@@ -1,4 +1,6 @@
 .env
+log/now/
+.cursor/logs/
 .cursor/session-record-pending.json
 .cache/
 .venv/
@@ -8,3 +10,6 @@ rag/auth.sqlite
 rag/auth.sqlite-wal
 rag/auth.sqlite-shm
 pgdata/
+tools/thunderbird-webhook/config.json
+tools/thunderbird-webhook/wake.log
+tools/thunderbird-webhook/coalesce-state.json

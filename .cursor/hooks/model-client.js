@@ -38,6 +38,7 @@ async function completeChat(request) {
     apiKey,
     request.env[ENV_MODEL_NAME] || DEFAULT_MODEL,
     request.prompt,
+    request.system,
   )
   return readContent(response)
 }
@@ -53,10 +54,10 @@ function completionsUrl(env) {
   return `${base}${COMPLETIONS_PATH}`
 }
 
-async function callModel(fetchImpl, url, apiKey, model, prompt) {
+async function callModel(fetchImpl, url, apiKey, model, prompt, system) {
   if (typeof fetchImpl !== 'function') throw new SessionRecordError(FAIL_NETWORK)
   try {
-    const response = await fetchImpl(url, buildRequest(apiKey, model, prompt))
+    const response = await fetchImpl(url, buildRequest(apiKey, model, prompt, system))
     if (response.status < HTTP_OK_MIN || response.status > HTTP_OK_MAX) {
       throw new SessionRecordError(`模型接口状态码 ${response.status}`)
     }
@@ -66,7 +67,7 @@ async function callModel(fetchImpl, url, apiKey, model, prompt) {
   }
 }
 
-function buildRequest(apiKey, model, prompt) {
+function buildRequest(apiKey, model, prompt, system) {
   return {
     method: 'POST',
     headers: {
@@ -81,7 +82,7 @@ function buildRequest(apiKey, model, prompt) {
       // 思考默认开着，会把额度用完，最终 JSON 落不到 content。
       thinking: { type: THINKING_DISABLED },
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'system', content: system || SYSTEM_PROMPT },
         { role: 'user', content: prompt },
       ],
     }),

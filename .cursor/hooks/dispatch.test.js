@@ -83,6 +83,20 @@ test('workspaceOpen flushes the current pending session', async () => {
   await fs.rm(repo, { recursive: true, force: true })
 })
 
+test('unparseable hook input is ignored and does not write an error file', async () => {
+  const repo = await makeRepo()
+  const calls = []
+  const inputs = [null, [], 'not-json', 1]
+  for (const input of inputs) {
+    const result = await handleHook(input, options(repo, calls))
+    assert.equal(result.status, 'ignored')
+  }
+  assert.equal(calls.length, 0)
+  const errorDir = path.join(repo, 'log', 'errors')
+  await assert.rejects(fs.access(errorDir), { code: 'ENOENT' })
+  await fs.rm(repo, { recursive: true, force: true })
+})
+
 test('sessionStart writes the previous conversation and keeps the new one pending', async () => {
   const repo = await makeRepo()
   const calls = []

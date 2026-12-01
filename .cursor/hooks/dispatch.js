@@ -19,6 +19,8 @@ const PROMPT_EVENT = 'beforeSubmitPrompt'
  * @returns {Promise<{ status: string }>}
  */
 async function handleHook(input, options) {
+  // 解析失败时 stdin 不是对象。当成 sessionEnd 会往 log/errors 写 missing1。
+  if (!isHookPayload(input)) return { status: 'ignored' }
   const event = eventName(input)
   if (event === STOP_EVENT) return rememberStop(input, options)
   if (event === START_EVENT) {
@@ -74,6 +76,10 @@ function stoppedInput(entry) {
 
 function fileIo() {
   return { exists: (filePath) => fs.existsSync(filePath), userProfile: '' }
+}
+
+function isHookPayload(input) {
+  return Boolean(input) && typeof input === 'object' && !Array.isArray(input)
 }
 
 function eventName(input) {

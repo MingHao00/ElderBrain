@@ -3,6 +3,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { completeChat } = require('./model-client')
+const { SYSTEM_PROMPT } = require('./prompt')
 const {
   DEFAULT_BASE_URL,
   DEFAULT_MODEL,
@@ -38,7 +39,25 @@ test('posts to the default chat completions endpoint without calling the network
   assert.equal(seen[0].options.headers.Authorization, `${BEARER_SCHEME} ${FAKE_KEY}`)
   const body = JSON.parse(seen[0].options.body)
   assert.equal(body.model, DEFAULT_MODEL)
+  assert.equal(body.messages[0].content, SYSTEM_PROMPT)
   assert.deepEqual(body.thinking, { type: 'disabled' })
+})
+
+test('uses a caller system prompt when the session recorder prompt would be wrong', async () => {
+  let seenSystem = ''
+  await completeChat({
+    env: { [ENV_KEY_NAME]: FAKE_KEY },
+    system: '只返回 items',
+    prompt: 'prompt',
+    fetchImpl: async (_url, options) => {
+      seenSystem = JSON.parse(options.body).messages[0].content
+      return {
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: '{"items":[]}' } }] }),
+      }
+    },
+  })
+  assert.equal(seenSystem, '只返回 items')
 })
 
 test('honors base URL and model overrides', async () => {

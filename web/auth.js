@@ -128,6 +128,8 @@ function applySession(payload) {
   const logged = Boolean(payload && payload.logged_in === true);
   loggedOut.hidden = logged;
   loggedIn.hidden = !logged;
+  window.elderbrainSessionReady = true;
+  document.dispatchEvent(new Event("elderbrain-session"));
   if (!logged) {
     return;
   }

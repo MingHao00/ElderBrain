@@ -6,3 +6,19 @@
 - 2026-10-24 f2bc736d 确认验收文档问法按原文沿用、题目集保持 eval-v0
 - 2026-10-31 498728eb 按推荐方案统一了怪物条目编号：中文 5
 - 2026-11-06 70f738ea 核对 Cursor 中 Workflow、Skill、Subagent 与 Automation 的能力边界；确认 Subagent 之间不能直接对话，需由主 
+- 2026-11-08 8f14991f 核对项目进度：第一期已落地离线切块、嵌入选型、生成选型、本机演示页、登录与每日配额、请求审计；随后依次完成并推送三项改动：生成后引用校验（首次失败重试一次，二次
+- 2026-11-09 ec72b21d 把个人目录的 eval-harness、continuous-learning、verification-loop、checkpoint、test-covera
+- 2026-11-09 2e91c47f 对引用校验提交 06a97b4 跑 Bugbot 审阅，未发现 bug；对费用提交 9e6d8c2 跑 Bugbot，1 条候选被校验器去掉；把全站每日上限并发
+- 2026-11-09 c0b92c29 运行仓库现有测试（node 钩子测试、rag 与 offline 的 unittest），为新增的 Cursor 钩子补充分支测试，并把包管理器选择、Prett
+- 2026-11-10 4e05b565 对齐仓库文档、决策记录和日志，介绍项目定位、第一期进度、已落地与未完成部分；对照离线切块实现和设计记录说明当前切块策略（按条目结构成节，长度仅作超长节上限，小块
+- 2026-11-17 0e20698c 查看了项目启动方式与手动测试入口，梳理了本机演示页手动测试流程：补 
+- 2026-11-17 08bd88dd 检查项目形态、部署配置与上线条件，对照设计文档评估是否达到公开试用标准，并给出部署形态与差距清单
+- 2026-11-18 75a6b85e 按简历结构改写 ElderBrain 项目经历，核对技术栈与已落地能力，说明 JWT 登录实现
+- 2026-11-19 d3cdcbec 查了 GitHub 上两个 Elderbrain 仓库，确认 Java 仓库 MingHao00/Elder-Brain 与 Python 仓库 MingHao
+- 2026-11-20 e43e5fae 在本机 tools/thunderbird-webhook 下写好 Thunderbird 唤醒 Grok Bot webhook 的脚本：wake-grok
+- 2026-11-20 ec801239 讨论并定下网页代理架构：只改 /api/ask 走 create_agent 代理，/api/query 保持原固定短路径；一轮最多 5 次工具调用，工具失败交
+- 2026-11-20 c5d229b9 对照 D:\HarnessFramework 与 ElderBrain 的 Hook 清单，确认可拉入的两包 Hook；把安全四支（prompt_injecti
+- 2026-11-21 6a92f5a7 排查 Cursor 子代理运行一段时间后显示 Stopped 并出现第二个子代理窗口的原因，核对官方文档与论坛报告，区分界面显示不同步与父代理重试或 resum
+- 2026-11-22 3c959d8f 对照文档和仓库实际状态，说明本地跑与云端跑的差别，并确认云端自动跑时哪些 Hook 和 Skills 会随仓库上去、哪些只在本地
+- 2026-12-01 2e1b9710 从 D:\HarnessFramework 迁入 FastAPI 技能到 
+- 2026-12-01 6370a092 对照 nanobot 逐项讨论第一期能力范围，定下会话落盘、通用助手、本场原文检索、规则技能、附件处理、长文档搜索、不接 MCP、不生成图片、中断后继续、不改已
