@@ -35,6 +35,9 @@ from auth_constants import (
 from auth_routes import route_api
 from auth_session import Visitor, now_seconds
 from conversation_store import (
+    MESSAGE_ROLE_ASSISTANT,
+    MESSAGE_ROLE_USER,
+    conversation_messages,
     conversation_owner,
     ensure_conversation,
     new_conversation_id,
@@ -214,6 +217,7 @@ def _resumed(
         turn_id=loaded.turn_id,
         auth=auth,
         runtime=runtime,
+        history=_history(auth, visitor.user_id, conversation_id),
     )
 
 
@@ -236,7 +240,35 @@ def _fresh(
         turn_id=uuid.uuid4().hex,
         auth=auth,
         runtime=runtime,
+        history=_history(auth, visitor.user_id, conversation_id),
     )
+
+
+def _history(
+    auth: AuthApp,
+    user_id: str,
+    conversation_id: str,
+) -> tuple[tuple[str, str], ...]:
+    """已落盘的原话。页面仍读这份全文，模型另做压缩。"""
+    rows = conversation_messages(auth.db, user_id, conversation_id)
+    if not rows:
+        return ()
+    kept: list[tuple[str, str]] = []
+    for row in rows:
+        pair = _history_pair(row)
+        if pair is not None:
+            kept.append(pair)
+    return tuple(kept)
+
+
+def _history_pair(row: dict[str, str]) -> tuple[str, str] | None:
+    role = row.get("role")
+    text = row.get("text")
+    if role not in (MESSAGE_ROLE_USER, MESSAGE_ROLE_ASSISTANT):
+        return None
+    if not isinstance(text, str) or not text:
+        return None
+    return role, text
 
 
 def _legacy_ready(

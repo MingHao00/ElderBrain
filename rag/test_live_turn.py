@@ -5,7 +5,11 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 
-from agent_memory import MemoryArchive
+from collections.abc import Sequence
+
+from langchain_core.messages import AIMessage, BaseMessage
+
+from agent_memory import KEEP_TAIL, MemoryArchive, memory_search
 from live_turn import (
     ARG_SEP,
     MEMORY_TOOL,
@@ -33,6 +37,23 @@ THIS_MEMORY = "本场记下的火球术射程"
 OTHER_MEMORY = "别场记下的火球术射程"
 STREAM_HEAD = "火球"
 STREAM_TAIL = "术射程见原文。"
+EARLY_A = "被换下的火球术规则甲"
+EARLY_B = "被换下的火球术规则乙"
+RECENT_TEXT = "尾部原文保留"
+SUMMARY_TEXT = "这是摘要"
+HISTORY_WINDOW = 100
+EARLY_TOKENS = 40
+RECENT_TOKENS = 8
+QUESTION_TOKENS = 2
+LONG_QUESTION = "这一问比尾部预算长"
+LONG_QUESTION_TOKENS = 30
+TOKEN_BY_TEXT = {
+    EARLY_A: EARLY_TOKENS,
+    EARLY_B: EARLY_TOKENS,
+    RECENT_TEXT: RECENT_TOKENS,
+    QUESTION: QUESTION_TOKENS,
+    LONG_QUESTION: LONG_QUESTION_TOKENS,
+}
 
 
 class ScriptChat:
@@ -129,6 +150,95 @@ def test_memory_search_returns_only_this_conversation() -> None:
     assert OTHER_MEMORY not in stepped
     assert THIS_MEMORY in streamed
     assert OTHER_MEMORY not in streamed
+
+
+def test_short_history_is_sent_without_a_summary() -> None:
+    """没到压缩线时，前文原文直接送给模型，不调用摘要。"""
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+        summarize=_refuse_summary,
+    )
+    session.step(TurnState(
+        (QUESTION,),
+        "",
+        (),
+        THIS_CONVERSATION,
+        (("user", EARLY_A), ("assistant", RECENT_TEXT)),
+    ))
+    contents = [row["content"] for row in chat.messages]
+    assert EARLY_A in contents
+    assert RECENT_TEXT in contents
+    assert contents[-1] == QUESTION
+    assert SUMMARY_TEXT not in contents
+
+
+def test_long_history_keeps_summary_and_recent_text() -> None:
+    """超过窗口后模型只看到摘要和最近原文，换下的句子留在本场存档。"""
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    archive = MemoryArchive()
+    seen: list[list[str]] = []
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        archive,
+        window_tokens=HISTORY_WINDOW,
+        count_tokens=_history_tokens,
+        summarize=lambda replaced: _record_summary(replaced, seen),
+    )
+    session.step(TurnState(
+        (QUESTION,),
+        "",
+        (),
+        THIS_CONVERSATION,
+        (("user", EARLY_A), ("assistant", EARLY_B), ("user", RECENT_TEXT)),
+    ))
+    contents = [row["content"] for row in chat.messages]
+    assert seen == [[EARLY_A, EARLY_B]]
+    assert SUMMARY_TEXT in contents
+    assert RECENT_TEXT in contents
+    assert contents[-1] == QUESTION
+    assert EARLY_A not in contents
+    assert EARLY_B not in contents
+    assert memory_search(archive, THIS_CONVERSATION, "火球术规则") == [EARLY_A, EARLY_B]
+
+
+def test_long_question_stays_verbatim_past_the_tail_budget() -> None:
+    """当前问题比尾部预算更长时，仍原样送给模型，不进摘要也不进存档。"""
+    assert LONG_QUESTION_TOKENS > HISTORY_WINDOW * KEEP_TAIL
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    archive = MemoryArchive()
+    seen: list[list[str]] = []
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        archive,
+        window_tokens=HISTORY_WINDOW,
+        count_tokens=_history_tokens,
+        summarize=lambda replaced: _record_summary(replaced, seen),
+    )
+    session.step(TurnState(
+        (LONG_QUESTION,),
+        "",
+        (),
+        THIS_CONVERSATION,
+        (("user", EARLY_A), ("assistant", EARLY_B), ("user", RECENT_TEXT)),
+    ))
+    contents = [row["content"] for row in chat.messages]
+    replaced = [text for batch in seen for text in batch]
+    assert contents[-1] == LONG_QUESTION
+    assert LONG_QUESTION not in replaced
+    assert SUMMARY_TEXT in contents
+    assert RECENT_TEXT in contents
+    assert memory_search(archive, THIS_CONVERSATION, "尾部预算") == []
 
 
 def test_system_message_includes_prompt_and_rules_skill() -> None:
@@ -332,6 +442,30 @@ def _parents(seen: list[str]):
         return [_parent()]
 
     return search
+
+
+def _refuse_summary(replaced: Sequence[BaseMessage]) -> AIMessage:
+    del replaced
+    raise AssertionError("短对话不应摘要")
+
+
+def _history_tokens(messages: Sequence[BaseMessage]) -> int:
+    total = 0
+    for message in messages:
+        content = message.content
+        if not isinstance(content, str):
+            raise AssertionError("测试消息必须是字符串")
+        total += TOKEN_BY_TEXT[content]
+    return total
+
+
+def _record_summary(replaced: Sequence[BaseMessage], seen: list[list[str]]) -> AIMessage:
+    seen.append([
+        message.content
+        for message in replaced
+        if isinstance(message.content, str)
+    ])
+    return AIMessage(content=SUMMARY_TEXT)
 
 
 def _parent() -> RagPiece:

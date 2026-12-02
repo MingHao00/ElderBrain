@@ -63,6 +63,7 @@ class TurnState:
     partial_text: str
     tool_results: tuple[ToolObservation, ...]
     conversation_id: str = ""
+    history: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

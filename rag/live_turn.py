@@ -8,11 +8,20 @@ import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
-from agent_memory import MemoryArchive, memory_search
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
+
+from agent_memory import (
+    CountTokens,
+    MemoryArchive,
+    Summarize,
+    compress_messages,
+    memory_search,
+)
 from generation_call import (
     EXPERIMENT_TEMPERATURE,
     MAX_TOKENS,
     QWEN_MODEL,
+    QWEN_TIER_256K,
     qwen_body,
     qwen_client,
 )
@@ -39,6 +48,8 @@ NO_WEB = "没有网页结果。"
 NO_MEMORY = "这个对话还没有换下的原文。"
 NO_TOOL = "没有这个工具。"
 EMPTY_REPLY = "生成接口没有返回正文"
+SUMMARY_INSTRUCTION = "把这些较早的对话收成一段摘要，保留问题、数字和结论。不要调用工具。"
+SUMMARY_FALLBACK = "较早的对话已收成摘要。"
 RESULT_CHAR_LIMIT = 4000
 TRUNCATED = "结果已截断。"
 TAVILY_API_KEY = "TAVILY_API_KEY"
@@ -77,12 +88,19 @@ class LiveSession:
         search_client: SearchClient,
         chat: ChatClient,
         archive: MemoryArchive,
+        *,
+        window_tokens: int = QWEN_TIER_256K,
+        count_tokens: CountTokens | None = None,
+        summarize: Summarize | None = None,
     ) -> None:
         self._pinned = pinned
         self._search_parents = search_parents
         self._search_client = search_client
         self._chat = chat
         self._archive = archive
+        self._window = window_tokens
+        self._count = count_tokens or _count_chars
+        self._summarize = summarize
         self._pending: dict[str, tuple[str, str, str]] = {}
         self._issued = 0
         self._issue_lock = threading.Lock()
@@ -90,7 +108,7 @@ class LiveSession:
     def step(self, state: TurnState) -> ModelStep:
         """问一次模型。已满 5 次就不再提供工具。"""
         allow_tools = len(state.tool_results) < TOOL_RUN_LIMIT
-        reply = self._chat.complete(_messages(state), _offered(allow_tools))
+        reply = self._chat.complete(self._prompt(state), _offered(allow_tools))
         return self._as_step(reply, allow_tools, state)
 
     def stream_step(self, state: TurnState) -> Iterator[str | ModelStep]:
@@ -111,7 +129,7 @@ class LiveSession:
         allow_tools = len(state.tool_results) < TOOL_RUN_LIMIT
         pieces: list[str] = []
         reply = ChatReply("", "", "")
-        streamed = self._chat.stream_step(_messages(state), _offered(allow_tools))
+        streamed = self._chat.stream_step(self._prompt(state), _offered(allow_tools))
         for item in streamed:
             if isinstance(item, str):
                 if item:
@@ -148,6 +166,12 @@ class LiveSession:
         with self._issue_lock:
             self._issued += 1
             return str(self._issued)
+
+    def _prompt(self, state: TurnState) -> list[dict[str, str]]:
+        """压缩只改送给模型的副本。页面上的原话不在这里删。"""
+        summarize = self._summarize or _chat_summary(self._chat)
+        spoken = _fit_spoken(state, self._archive, self._window, self._count, summarize)
+        return _messages(state, spoken)
 
 
 class QwenChat:
@@ -249,12 +273,18 @@ def published_parents(retrieval: PublishedHybridSearch) -> SearchParents:
     return search
 
 
-def _messages(state: TurnState) -> list[dict[str, str]]:
-    question = state.user_messages[-1] if state.user_messages else ""
-    rows = [
+def _messages(
+    state: TurnState,
+    spoken: Sequence[BaseMessage] | None = None,
+) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = [
         {"role": ROLE_SYSTEM, "content": _system_content()},
-        {"role": ROLE_USER, "content": question},
     ]
+    if spoken is None:
+        question = state.user_messages[-1] if state.user_messages else ""
+        rows.append({"role": ROLE_USER, "content": question})
+    else:
+        rows.extend(_spoken_rows(spoken))
     for item in state.tool_results:
         rows.append({
             "role": ROLE_USER,
@@ -263,6 +293,96 @@ def _messages(state: TurnState) -> list[dict[str, str]]:
     if state.partial_text:
         rows.append({"role": ROLE_ASSISTANT, "content": state.partial_text})
     return rows
+
+
+def _fit_spoken(
+    state: TurnState,
+    archive: MemoryArchive,
+    window_tokens: int,
+    count_tokens: CountTokens,
+    summarize: Summarize,
+) -> list[BaseMessage]:
+    """只压缩已落盘前文。当前问题始终原样接在后面，不占尾部预算。"""
+    prior = _compress_history(state, archive, window_tokens, count_tokens, summarize)
+    question = state.user_messages[-1] if state.user_messages else ""
+    if not question:
+        return prior
+    return [*prior, HumanMessage(content=question)]
+
+
+def _compress_history(
+    state: TurnState,
+    archive: MemoryArchive,
+    window_tokens: int,
+    count_tokens: CountTokens,
+    summarize: Summarize,
+) -> list[BaseMessage]:
+    messages = [_as_message(role, text) for role, text in state.history]
+    if not messages:
+        return []
+    return compress_messages(
+        messages,
+        conversation_id=state.conversation_id,
+        window_tokens=window_tokens,
+        count_tokens=count_tokens,
+        summarize=summarize,
+        archive=archive,
+    )
+
+
+def _spoken_rows(spoken: Sequence[BaseMessage]) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for message in spoken:
+        text = message.content if isinstance(message.content, str) else ""
+        if not text:
+            continue
+        role = ROLE_USER if isinstance(message, HumanMessage) else ROLE_ASSISTANT
+        rows.append({"role": role, "content": text})
+    return rows
+
+
+def _as_message(role: str, text: str) -> BaseMessage:
+    if role == ROLE_ASSISTANT:
+        return AIMessage(content=text)
+    return HumanMessage(content=text)
+
+
+def _count_chars(messages: Sequence[BaseMessage]) -> int:
+    """没有分词器时按字符计，避免把中文估少。"""
+    total = 0
+    for message in messages:
+        content = message.content
+        if isinstance(content, str):
+            total += len(content)
+    return total
+
+
+def _chat_summary(chat: ChatClient) -> Summarize:
+    def summarize(replaced: Sequence[BaseMessage]) -> AIMessage:
+        return _summarize_replaced(chat, replaced)
+
+    return summarize
+
+
+def _summarize_replaced(chat: ChatClient, replaced: Sequence[BaseMessage]) -> AIMessage:
+    """只在压缩发生时调用。不带工具，避免摘要本身再去检索。"""
+    body = "\n".join(_plain(message) for message in replaced)
+    reply = chat.complete(
+        [
+            {"role": ROLE_SYSTEM, "content": SUMMARY_INSTRUCTION},
+            {"role": ROLE_USER, "content": body},
+        ],
+        [],
+    )
+    text = reply.text.strip() or SUMMARY_FALLBACK
+    return AIMessage(content=text)
+
+
+def _plain(message: BaseMessage) -> str:
+    content = message.content
+    if isinstance(content, str):
+        return content
+    return ""
 
 
 def _public_name(raw: str) -> str:

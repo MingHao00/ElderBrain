@@ -39,6 +39,8 @@ from test_ask_stream_kit import (
     ScriptModel,
     opened_auth,
     parse_sse,
+    PRIOR_ANSWER,
+    PRIOR_QUESTION,
     seed_conversation,
     session_headers,
 )
@@ -362,6 +364,33 @@ def test_model_sees_conversation_id() -> None:
             )
     assert response.status_code == HTTP_OK
     assert model.seen[0].conversation_id == conversation_id
+
+
+def test_model_receives_prior_transcript_while_page_keeps_it() -> None:
+    """模型看到已落盘的前文，页面仍列出全部原话。"""
+    model = ScriptModel([ModelStep(FINAL_TEXT, None)])
+    with opened_auth() as auth:
+        owner, headers = session_headers(auth, "ask-history@example.com")
+        conversation_id = seed_conversation(auth, owner.user_id)
+        app = build_web_app(IdleRag(), auth, model, ReadyTool(HOLD_RESULT))
+        with TestClient(app) as client:
+            response = client.post(
+                PATH_ASK,
+                content=_body(_ask_body(conversation_id)),
+                headers=headers,
+            )
+            listed = client.get(_conversation_path(conversation_id), headers=headers)
+    assert response.status_code == HTTP_OK
+    assert model.seen[0].user_messages == (QUESTION,)
+    assert model.seen[0].history == (
+        ("user", PRIOR_QUESTION),
+        ("assistant", PRIOR_ANSWER),
+    )
+    texts = [item["text"] for item in listed.json()["messages"]]
+    assert PRIOR_QUESTION in texts
+    assert PRIOR_ANSWER in texts
+    assert QUESTION in texts
+    assert FINAL_TEXT in texts
 
 
 def _assert_continued(model: ScriptModel, continued: object, finished: object) -> None:

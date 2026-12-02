@@ -48,6 +48,7 @@ class AskReady:
     turn_id: str
     auth: AuthApp
     runtime: AskRuntime
+    history: tuple[tuple[str, str], ...] = ()
 
 
 class MemoryCheckpointStore:

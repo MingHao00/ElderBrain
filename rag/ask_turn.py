@@ -276,6 +276,7 @@ def _state(
         partial_text=visible,
         tool_results=tools,
         conversation_id=ready.conversation_id,
+        history=ready.history,
     )
 
 
