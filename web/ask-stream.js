@@ -155,7 +155,7 @@ function showText(text) {
     streamNode = dom.appendMessage(ASSISTANT_ROLE, text, true, true);
     return;
   }
-  streamNode.textContent = text;
+  dom.fillMessage(streamNode, text);
   dom.scrollDown();
 }
 function rememberAnswer(text) {

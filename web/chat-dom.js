@@ -14,7 +14,7 @@
   const ACTIVE_CLASS = ' active'
   const UNSAVED_CLASS = ' message-unsaved'
 
-  // 规则正文来自服务端，只用 textContent，避免把正文当成 HTML。
+  // 用户原文仍只用 textContent。助手回复画成节点，不把正文当成 HTML。
   function bind(els) {
     return {
       renderSidebar: function (items, currentId, labelOf) {
@@ -25,6 +25,9 @@
       },
       appendMessage: function (role, text, stamp, unsaved) {
         return appendMessage(els, role, text, stamp, unsaved)
+      },
+      fillMessage: function (node, text) {
+        replyApi().fill(node, text)
       },
       scrollDown: function () {
         els.messagesContainer.scrollTop = els.messagesContainer.scrollHeight
@@ -84,8 +87,21 @@
     header.append(el('div', 'message-time', stamp ? currentTime() : ''))
     const content = el('div', 'message-content')
     const kind = isUser ? 'user-message' : 'ai-message'
-    content.append(header, el('div', 'message-text ' + kind, text))
+    const body = el('div', 'message-text ' + kind)
+    if (isUser) {
+      body.textContent = text
+    } else {
+      replyApi().fill(body, text)
+    }
+    content.append(header, body)
     return content
+  }
+
+  function replyApi() {
+    if (typeof require === 'function') {
+      return require('./reply-markdown')
+    }
+    return globalThis.ReplyMarkdown
   }
 
   function el(tag, className, text) {
