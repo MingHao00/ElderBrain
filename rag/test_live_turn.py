@@ -212,6 +212,61 @@ def test_qwen_stream_keeps_the_tool_call(monkeypatch) -> None:
     assert step.tool_name.startswith(RAG_TOOL + ARG_SEP)
 
 
+def test_overlapping_conversations_keep_their_own_memory() -> None:
+    """两场都已点名记忆搜索后，先执行后一场也不会让先一场搜错原文。"""
+    archive = MemoryArchive([
+        (THIS_CONVERSATION, THIS_MEMORY),
+        (OTHER_CONVERSATION, OTHER_MEMORY),
+    ])
+    chat = ScriptChat([
+        ChatReply("", MEMORY_TOOL, json.dumps({"query": "火球术"})),
+        ChatReply("", MEMORY_TOOL, json.dumps({"query": "火球术"})),
+    ])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        archive,
+    )
+    first = session.step(TurnState((QUESTION,), "", (), THIS_CONVERSATION))
+    second = session.step(TurnState((QUESTION,), "", (), OTHER_CONVERSATION))
+    assert first.tool_name is not None
+    assert second.tool_name is not None
+    later = session.run(second.tool_name)
+    earlier = session.run(first.tool_name)
+    assert THIS_MEMORY in earlier
+    assert OTHER_MEMORY not in earlier
+    assert OTHER_MEMORY in later
+    assert THIS_MEMORY not in later
+
+
+def test_split_tool_arguments_rebuild_the_query(monkeypatch) -> None:
+    """工具参数分到两个片段时，拼回去的查询仍能命中本场原文。"""
+    payload = json.dumps({"query": "火球术"})
+    midpoint = len(payload) // 2
+    chunks = [
+        _tool_chunk(0, MEMORY_TOOL, payload[:midpoint]),
+        _tool_chunk(0, None, payload[midpoint:]),
+    ]
+    monkeypatch.setattr(
+        "live_turn.qwen_client",
+        lambda: _fake_qwen(chunks, {}),
+    )
+    archive = MemoryArchive([(THIS_CONVERSATION, THIS_MEMORY)])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        QwenChat(),
+        archive,
+    )
+    step = list(session.stream_step(TurnState((QUESTION,), "", (), THIS_CONVERSATION)))[-1]
+    assert isinstance(step, ModelStep)
+    assert step.tool_name is not None
+    assert THIS_MEMORY in session.run(step.tool_name)
+
+
 def test_memory_search_without_a_conversation_is_empty() -> None:
     chat = ScriptChat([
         ChatReply("", MEMORY_TOOL, json.dumps({"query": QUERY})),

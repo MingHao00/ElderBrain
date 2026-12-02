@@ -363,7 +363,7 @@ def _after_pieces(
     added = "".join(pieces)
     appended = visible + added
     full = step.partial_text or appended
-    if _stream_keeps(visible, full, added, appended):
+    if _stream_keeps(visible, full):
         shown = appended
         if not visible or full.startswith(visible):
             shown = full
@@ -376,10 +376,11 @@ def _after_pieces(
     return full, ((EVENT_REPLACE, full),)
 
 
-def _stream_keeps(visible: str, full: str, added: str, appended: str) -> bool:
-    if not visible or full.startswith(visible):
+def _stream_keeps(visible: str, full: str) -> bool:
+    """整段改写时不能当成续写，否则旧正文和新正文会粘在一起。"""
+    if not full or not visible:
         return True
-    return full in {added, appended}
+    return full.startswith(visible)
 
 
 def _tool_status(raw_name: str) -> str:

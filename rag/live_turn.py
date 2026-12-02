@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 
@@ -82,19 +83,18 @@ class LiveSession:
         self._search_client = search_client
         self._chat = chat
         self._archive = archive
-        self._pending: dict[str, tuple[str, str]] = {}
+        self._pending: dict[str, tuple[str, str, str]] = {}
         self._issued = 0
-        self._conversation_id = ""
+        self._issue_lock = threading.Lock()
 
     def step(self, state: TurnState) -> ModelStep:
         """问一次模型。已满 5 次就不再提供工具。"""
-        self._conversation_id = state.conversation_id
         allow_tools = len(state.tool_results) < TOOL_RUN_LIMIT
         reply = self._chat.complete(_messages(state), _offered(allow_tools))
         return self._as_step(reply, allow_tools, state)
 
     def stream_step(self, state: TurnState) -> Iterator[str | ModelStep]:
-        """有流式接口就逐片产出，否则一次完成。两条路径都记下对话号。
+        """有流式接口就逐片产出，否则一次完成。对话号跟这一步的记号一起存。
 
         Args:
             state: 当前轮，包含本场对话号。
@@ -102,7 +102,6 @@ class LiveSession:
         Yields:
             正文片段，最后一项是 ModelStep。
         """
-        self._conversation_id = state.conversation_id
         if not hasattr(self._chat, "stream_step"):
             yield self.step(state)
             return
@@ -127,25 +126,28 @@ class LiveSession:
         if not allow_tools or reply.tool_name not in TOOL_NAMES:
             return _text_step(reply.text, reply.fragments)
         token = self._token()
-        self._pending[token] = _stored_query(reply.arguments, state)
+        query, question = _stored_query(reply.arguments, state)
+        self._pending[token] = (query, question, state.conversation_id)
         name = f"{reply.tool_name}{ARG_SEP}{token}"
         return ModelStep(reply.text, name, reply.fragments)
 
     def run(self, raw_name: str) -> str:
         """执行这一步点名的工具。抓页不在名单里。"""
         name, _mark, token = raw_name.partition(ARG_SEP)
-        query, question = self._pending.pop(token, ("", ""))
+        query, question, conversation_id = self._pending.pop(token, ("", "", ""))
         if name == RAG_TOOL:
             return _clip(_rag_text(self._pinned, self._search_parents, query, question))
         if name == WEB_TOOL:
             return _clip(_web_text(query, self._search_client))
         if name == MEMORY_TOOL:
-            return _clip(_memory_text(self._archive, self._conversation_id, query))
+            return _clip(_memory_text(self._archive, conversation_id, query))
         return NO_TOOL
 
     def _token(self) -> str:
-        self._issued += 1
-        return str(self._issued)
+        """记号只在这一把锁里增加，避免两场同时组工具名时撞车。"""
+        with self._issue_lock:
+            self._issued += 1
+            return str(self._issued)
 
 
 class QwenChat:

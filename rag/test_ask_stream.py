@@ -320,6 +320,22 @@ def test_known_tools_status_hides_internal_names() -> None:
     assert "hidden-param" not in blob
 
 
+def test_streamed_rewrite_replaces_instead_of_joining() -> None:
+    """流式新正文接不上旧正文时发 replace，done 里不能留下两段粘在一起。"""
+    model = _RewriteModel()
+    events = _ask_with_model(model, ReadyTool(HOLD_RESULT), "ask-stream-rewrite@example.com")
+    assert [name for name, _payload in events] == [
+        "delta",
+        "status",
+        "status",
+        "delta",
+        "replace",
+        "done",
+    ]
+    assert events[-1][1] == {"text": REWRITTEN_TEXT}
+    assert FIRST_TEXT + REWRITTEN_TEXT not in events[-1][1]["text"]
+
+
 def test_stream_step_emits_each_piece_before_the_step_ends() -> None:
     """有 stream_step 时，片段在整步返回前就作为 delta 发出。"""
     model = _PieceModel()
@@ -364,6 +380,27 @@ def _assert_continued(model: ScriptModel, continued: object, finished: object) -
     texts = [item["text"] for item in finished.json()["messages"]]
     assert FINAL_TEXT in texts
     assert SNEAKY_QUESTION not in texts
+
+
+class _RewriteModel:
+    """第一拍流出旧正文并调用工具，第二拍流出一整段新正文。"""
+
+    def __init__(self) -> None:
+        self._round = 0
+
+    def __call__(self, state: object) -> ModelStep:
+        del state
+        raise AssertionError("有 stream_step 时不应整步调用")
+
+    def stream_step(self, state: object):
+        del state
+        self._round += 1
+        if self._round == 1:
+            yield FIRST_TEXT
+            yield ModelStep(FIRST_TEXT, TOOL_NAME, (FIRST_TEXT,))
+            return
+        yield REWRITTEN_TEXT
+        yield ModelStep(REWRITTEN_TEXT, None, (REWRITTEN_TEXT,))
 
 
 class _PieceModel:
