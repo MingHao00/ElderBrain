@@ -266,6 +266,30 @@ def test_blocked_address_skips_the_client(blocked_url: str) -> None:
     assert result == DENIED_TEXT
     assert blocked_url not in result
 
+@pytest.mark.parametrize(
+    "malformed_url",
+    (
+        "https://example.com:99999/rules",
+        "https://example.com:abc/rules",
+        "https://[example]/rules",
+        "https://example.com:80\x7f/rules",
+    ),
+)
+def test_malformed_url_is_denied_without_the_client(malformed_url: str) -> None:
+    """端口或方括号不合法时返回固定短句，不调用客户端。"""
+    result, calls = _fetch(malformed_url, user_text=f"原文里写了 {malformed_url}")
+    assert calls == []
+    assert result == DENIED_TEXT
+    assert malformed_url not in result
+
+
+def test_malformed_url_beside_a_real_one_still_fetches() -> None:
+    """原文里另有一条坏地址时，合法地址仍能抓。"""
+    bad = "https://example.com:99999/rules"
+    result, calls = _fetch(PUBLIC_URL, user_text=f"{PUBLIC_URL} 以及 {bad}")
+    assert calls == [PUBLIC_URL]
+    assert result == BODY_OK
+
 def test_long_page_is_clipped_after_one_fetch() -> None:
     """超过 8000 字仍只调用一次，说明附在截断正文之后。"""
     body = ("甲" * PAGE_CHAR_LIMIT) + TAIL_MARKER

@@ -1,4 +1,4 @@
-"""把对话模型和四个只读工具接成提问运行时的一步。"""
+"""把对话模型和五个只读工具接成提问运行时的一步。"""
 
 from __future__ import annotations
 
@@ -31,10 +31,19 @@ from modules.published_retrieval import (
     parent_sections_from_chunks,
 )
 from file_search import ConversationFile, search_conversation_files
+from page_fetch import HttpsPage
 from rag_search import PinnedIndex, SearchParents, rag_search
-from turn_run import ModelStep, TurnState
+from turn_run import ModelStep, ToolObservation, TurnState
 from web_agent import RULES_SKILL, SYSTEM_PROMPT, TOOL_RUN_LIMIT
-from web_tools import SearchClient, web_search
+from web_tools import (
+    CONTENT_FIELD,
+    FETCH_DENIED,
+    URL_FIELD,
+    PageClient,
+    SearchClient,
+    fetch_page,
+    web_search,
+)
 
 ARG_SEP = "\x1f"
 QUERY_FIELD = "query"
@@ -42,7 +51,9 @@ RAG_TOOL = "rag_search"
 WEB_TOOL = "web_search"
 MEMORY_TOOL = "memory_search"
 FILE_TOOL = "file_search"
-TOOL_NAMES = frozenset({RAG_TOOL, WEB_TOOL, MEMORY_TOOL, FILE_TOOL})
+FETCH_TOOL = "fetch_page"
+TOOL_NAMES = frozenset({RAG_TOOL, WEB_TOOL, MEMORY_TOOL, FILE_TOOL, FETCH_TOOL})
+FETCH_DESCRIPTION = "抓取本轮用户原文或本轮网页搜索结果里已经出现过的一条 https。"
 ROLE_SYSTEM = "system"
 ROLE_USER = "user"
 ROLE_ASSISTANT = "assistant"
@@ -59,6 +70,20 @@ TRUNCATED = "结果已截断。"
 TAVILY_API_KEY = "TAVILY_API_KEY"
 TOOL_CHOICE_AUTO = "auto"
 FileLookup = Callable[[str], Sequence[ConversationFile]]
+
+
+@dataclass(frozen=True)
+class _PendingCall:
+    """这一步的工具参数。抓页另外记下地址和本轮搜索结果。"""
+
+    query: str
+    question: str
+    conversation_id: str
+    page_url: str
+    search_hits: tuple[dict[str, str], ...]
+
+
+_NO_CALL = _PendingCall("", "", "", "", ())
 
 
 @dataclass(frozen=True)
@@ -99,6 +124,7 @@ class LiveSession:
         summarize: Summarize | None = None,
         files: Sequence[ConversationFile] = (),
         file_lookup: FileLookup | None = None,
+        page_client: PageClient | None = None,
     ) -> None:
         self._pinned = pinned
         self._search_parents = search_parents
@@ -110,7 +136,8 @@ class LiveSession:
         self._summarize = summarize
         self._files = tuple(files)
         self._lookup = file_lookup
-        self._pending: dict[str, tuple[str, str, str]] = {}
+        self._page = page_client
+        self._pending: dict[str, _PendingCall] = {}
         self._issued = 0
         self._issue_lock = threading.Lock()
 
@@ -154,22 +181,33 @@ class LiveSession:
             return _text_step(reply.text, reply.fragments)
         token = self._token()
         query, question = _stored_query(reply.arguments, state)
-        self._pending[token] = (query, question, state.conversation_id)
+        self._pending[token] = _PendingCall(
+            query,
+            question,
+            state.conversation_id,
+            _argument_text(reply.arguments, URL_FIELD),
+            _search_hits(state.tool_results),
+        )
         name = f"{reply.tool_name}{ARG_SEP}{token}"
         return ModelStep(reply.text, name, reply.fragments)
 
     def run(self, raw_name: str) -> str:
-        """执行这一步点名的工具。抓页不在名单里。"""
+        """执行这一步点名的工具。抓页只抓本轮已经出现过的 https。"""
         name, _mark, token = raw_name.partition(ARG_SEP)
-        query, question, conversation_id = self._pending.pop(token, ("", "", ""))
+        call = self._pending.pop(token, _NO_CALL)
         if name == RAG_TOOL:
-            return _clip(_rag_text(self._pinned, self._search_parents, query, question))
+            return _clip(_rag_text(
+                self._pinned, self._search_parents, call.query, call.question,
+            ))
         if name == WEB_TOOL:
-            return _clip(_web_text(query, self._search_client))
+            return _clip(_web_text(call.query, self._search_client))
         if name == MEMORY_TOOL:
-            return _clip(_memory_text(self._archive, conversation_id, query))
+            return _clip(_memory_text(self._archive, call.conversation_id, call.query))
         if name == FILE_TOOL:
-            return _clip(_file_text(conversation_id, query, self._known_files(conversation_id)))
+            files = self._known_files(call.conversation_id)
+            return _clip(_file_text(call.conversation_id, call.query, files))
+        if name == FETCH_TOOL:
+            return _clip(_page_text(call, self._page))
         return NO_TOOL
 
     def _known_files(self, conversation_id: str) -> Sequence[ConversationFile]:
@@ -268,6 +306,7 @@ def open_live_turn(
     chat: ChatClient,
     archive: MemoryArchive | None = None,
     file_lookup: FileLookup | None = None,
+    page_client: PageClient | None = None,
 ) -> tuple[BoundTurn, Callable[[str], str]]:
     """返回同一会话的模型和工具。模型既能整步调用，也有 stream_step。"""
     session = LiveSession(
@@ -277,6 +316,7 @@ def open_live_turn(
         chat,
         archive if archive is not None else MemoryArchive(),
         file_lookup=file_lookup,
+        page_client=page_client if page_client is not None else HttpsPage(),
     )
     return BoundTurn(session), session.run
 
@@ -434,16 +474,71 @@ def _stored_query(arguments: str, state: TurnState) -> tuple[str, str]:
 
 
 def _argument_query(arguments: str) -> str:
+    return _argument_text(arguments, QUERY_FIELD)
+
+
+def _argument_text(arguments: str, field: str) -> str:
+    value = _object_payload(arguments).get(field, "")
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def _object_payload(arguments: str) -> dict[str, object]:
     try:
         payload = json.loads(arguments or "{}")
     except json.JSONDecodeError:
-        return ""
-    if not isinstance(payload, dict):
-        return ""
-    query = payload.get(QUERY_FIELD, "")
-    if isinstance(query, str):
-        return query.strip()
-    return ""
+        return {}
+    if isinstance(payload, dict):
+        return payload
+    return {}
+
+
+def _search_hits(
+    results: tuple[ToolObservation, ...],
+) -> tuple[dict[str, str], ...]:
+    """只认本轮网页搜索交回的 JSON。别的工具结果里的地址不算出现过。"""
+    found: list[dict[str, str]] = []
+    for item in results:
+        if _public_name(item.name) != WEB_TOOL:
+            continue
+        found.extend(_hit_rows(item.content))
+    return tuple(found)
+
+
+def _hit_rows(content: str) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    for item in _json_list(content):
+        row = _hit_row(item)
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def _json_list(content: str) -> list[object]:
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError:
+        return []
+    if isinstance(payload, list):
+        return payload
+    return []
+
+
+def _hit_row(row: object) -> dict[str, str] | None:
+    if not isinstance(row, dict):
+        return None
+    url = row.get(URL_FIELD, "")
+    if isinstance(url, str) and url:
+        return {URL_FIELD: url}
+    return None
+
+
+def _page_text(call: _PendingCall, client: PageClient | None) -> str:
+    """没有客户端时直接拒绝，避免在这里发起网络。"""
+    if client is None:
+        return FETCH_DENIED
+    return fetch_page(call.page_url, client, call.question, call.search_hits)
 
 
 def _rag_text(
@@ -469,7 +564,61 @@ def _web_text(query: str, client: SearchClient) -> str:
     hits = web_search(query, client)
     if not hits:
         return NO_WEB
-    return json.dumps(hits, ensure_ascii=False)
+    return json.dumps(_fit_hits(hits), ensure_ascii=False)
+
+
+def _fit_hits(hits: list[dict[str, str]]) -> list[dict[str, str]]:
+    """缩短摘要，让整段 JSON 仍不超过上限，地址保持完整。"""
+    kept: list[dict[str, str]] = []
+    for hit in hits:
+        if _within_limit([*kept, hit]):
+            kept.append(hit)
+            continue
+        shortened = _shrink_hit(kept, hit)
+        if shortened is not None:
+            kept.append(shortened)
+        break
+    return kept
+
+
+def _within_limit(hits: list[dict[str, str]]) -> bool:
+    return len(json.dumps(hits, ensure_ascii=False)) <= RESULT_CHAR_LIMIT
+
+
+def _shrink_hit(
+    kept: list[dict[str, str]],
+    hit: dict[str, str],
+) -> dict[str, str] | None:
+    content = hit.get(CONTENT_FIELD, "")
+    size = _longest_prefix(kept, hit, content)
+    if size is None:
+        return None
+    text = content[:size]
+    if size < len(content) and _note_fits(kept, hit, text):
+        text = text + TRUNCATED
+    return {**hit, CONTENT_FIELD: text}
+
+
+def _note_fits(kept: list[dict[str, str]], hit: dict[str, str], text: str) -> bool:
+    return _within_limit([*kept, {**hit, CONTENT_FIELD: text + TRUNCATED}])
+
+
+def _longest_prefix(
+    kept: list[dict[str, str]],
+    hit: dict[str, str],
+    content: str,
+) -> int | None:
+    low = 0
+    high = len(content)
+    best: int | None = None
+    while low <= high:
+        mid = (low + high) // 2
+        if _within_limit([*kept, {**hit, CONTENT_FIELD: content[:mid]}]):
+            best = mid
+            low = mid + 1
+            continue
+        high = mid - 1
+    return best
 
 
 def _qwen_request(
@@ -526,10 +675,15 @@ def _specs() -> list[dict[str, object]]:
         _spec(WEB_TOOL, "搜索网页。"),
         _spec(MEMORY_TOOL, "搜索本对话里被压缩换下的原文。"),
         _spec(FILE_TOOL, "搜索本场用户发来的文件，只返回命中的行。"),
+        _spec(FETCH_TOOL, FETCH_DESCRIPTION, URL_FIELD),
     ]
 
 
-def _spec(name: str, description: str) -> dict[str, object]:
+def _spec(
+    name: str,
+    description: str,
+    field: str = QUERY_FIELD,
+) -> dict[str, object]:
     return {
         "type": "function",
         "function": {
@@ -537,8 +691,8 @@ def _spec(name: str, description: str) -> dict[str, object]:
             "description": description,
             "parameters": {
                 "type": "object",
-                "properties": {QUERY_FIELD: {"type": "string"}},
-                "required": [QUERY_FIELD],
+                "properties": {field: {"type": "string"}},
+                "required": [field],
             },
         },
     }

@@ -4,7 +4,7 @@ import re
 from collections.abc import Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Protocol
-from urllib.parse import unquote, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 SEARCH_LIMIT = 5
 PAGE_CHAR_LIMIT = 8000
@@ -129,15 +129,34 @@ def _as_text(value: object) -> str:
 
 
 def _is_fetchable(url: str) -> bool:
-    parts = urlsplit(url.strip())
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return False
     if parts.scheme.lower() != HTTPS_SCHEME:
         return False
     if parts.username is not None or parts.password is not None:
         return False
-    host = parts.hostname
-    if host is None or _host_is_blocked(host):
+    host = _host_or_none(parts)
+    if host is None or not _port_known(parts) or _host_is_blocked(host):
         return False
     return not _is_pdf_path(parts.path)
+
+
+def _host_or_none(parts: SplitResult) -> str | None:
+    try:
+        return parts.hostname
+    except ValueError:
+        return None
+
+
+def _port_known(parts: SplitResult) -> bool:
+    """读端口。读不出来就不是可抓地址。"""
+    try:
+        parts.port
+    except ValueError:
+        return False
+    return True
 
 
 def _host_is_blocked(host: str) -> bool:
@@ -280,11 +299,15 @@ def _was_seen(
 
 
 def _url_key(raw: str) -> UrlKey | None:
-    parts = urlsplit(raw.strip())
-    host = parts.hostname
+    try:
+        parts = urlsplit(raw.strip())
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
     if host is None or parts.scheme.lower() != HTTPS_SCHEME:
         return None
-    return (HTTPS_SCHEME, host.lower(), parts.port, parts.path, parts.query)
+    return (HTTPS_SCHEME, host.lower(), port, parts.path, parts.query)
 
 
 def _keys_in_text(user_text: str) -> set[UrlKey]:

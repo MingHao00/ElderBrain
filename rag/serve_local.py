@@ -1,4 +1,4 @@
-"""临时入口。本机打开页面就带上会话，并装上千问和四个工具。
+"""临时入口。本机打开页面就带上会话，并装上千问和五个工具。
 
 停掉这个进程即恢复登录。demo_server.main 仍不传模型，所以不要改回那个入口。
 """
@@ -24,7 +24,7 @@ def main() -> None:
     model, tool = open_attached(rag, auth)
     app = build_web_app(rag, auth, model, tool)
     count = _chunk_count(rag)
-    print(f"已装入 {count} 个检索块，模型和四个工具已接上")
+    print(f"已装入 {count} 个检索块，模型和五个工具已接上")
     print(f"http://{HOST}:{PORT}")
     serve_web_app(app)
 

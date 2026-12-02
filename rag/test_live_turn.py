@@ -1,4 +1,4 @@
-"""注入的模型按一步返回，工具只执行检索、网页搜索、记忆搜索和本场文件搜索。"""
+"""注入的模型按一步返回。工具含检索、网页搜索、记忆搜索、本场文件搜索和抓页。"""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from live_turn import (
 from modules.data_preparation import RagPiece
 from rag_search import PinnedIndex
 from turn_run import ModelStep, ToolObservation, TurnState
+from web_tools import FETCH_DENIED, URL_FIELD
 from web_agent import RULES_SKILL, SYSTEM_PROMPT, TOOL_RUN_LIMIT
 
 PARENT_TEXT = "射程 150 尺。"
@@ -44,6 +45,12 @@ OTHER_LINE = "别场文件里的火球术射程"
 MISS_LINE = "只有施法时间。"
 NO_FILE_TEXT = "这个对话还没有可搜索的文件。"
 NO_HIT_TEXT = "没有命中的行。"
+FETCH_TOOL_NAME = "fetch_page"
+PAGE_URL = "https://example.com/rules/fireball"
+PAGE_BODY = "火球术页面正文"
+BLOCKED_URL = "https://127.0.0.1/secret"
+LONG_SNIPPET_CHARS = 800
+SEARCH_ROW_COUNT = 5
 STREAM_HEAD = "火球"
 STREAM_TAIL = "术射程见原文。"
 EARLY_A = "被换下的火球术规则甲"
@@ -80,6 +87,33 @@ class ScriptChat:
         self.tool_lists.append(tools)
         self.messages = messages
         return self._replies.pop(0)
+
+
+class RecordingPage:
+    """记下抓页地址。测试里不访问网络。"""
+
+    def __init__(self, body: str) -> None:
+        self._body = body
+        self.calls: list[str] = []
+
+    def fetch(self, url: str) -> str:
+        self.calls.append(url)
+        return self._body
+
+
+class _FixedSearch:
+    """返回预先写好的搜索结果。"""
+
+    def __init__(self, hits: list[dict[str, str]]) -> None:
+        self._hits = hits
+
+    def search(
+        self,
+        query: str,
+        max_results: int,
+    ) -> dict[str, list[dict[str, str]]]:
+        del query, max_results
+        return {"results": self._hits}
 
 
 class RecordingSearch:
@@ -174,6 +208,139 @@ def test_file_search_is_offered_with_the_other_tools() -> None:
     session.step(TurnState((QUESTION,), "", ()))
     names = [item["function"]["name"] for item in chat.tool_lists[0]]
     assert FILE_TOOL_NAME in names
+
+
+def test_fetch_page_is_offered_with_a_url_argument() -> None:
+    """抓页和另外四个工具一起交给模型，参数是地址。"""
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    session = _session(chat)
+    session.step(TurnState((QUESTION,), "", ()))
+    spec = _named_spec(chat.tool_lists[0], FETCH_TOOL_NAME)
+    assert spec["function"]["parameters"]["required"] == ["url"]
+
+
+def test_fetch_page_reads_a_url_from_the_question() -> None:
+    """用户原文里的 https 会抓一次，正文交回这一步。"""
+    page = RecordingPage(PAGE_BODY)
+    chat = ScriptChat([
+        ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: PAGE_URL})),
+    ])
+    session = _session(chat, page)
+    found = _run_fetch(session, f"请看 {PAGE_URL}")
+    assert page.calls == [PAGE_URL]
+    assert found == PAGE_BODY
+
+
+def test_fetch_page_reads_a_url_from_this_turns_search() -> None:
+    """本轮搜索结果里的地址可以抓，原文里没有也行。"""
+    page = RecordingPage(PAGE_BODY)
+    chat = ScriptChat([
+        ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: PAGE_URL})),
+    ])
+    session = _session(chat, page)
+    prior = ToolObservation(
+        WEB_TOOL + ARG_SEP + "1",
+        json.dumps([{URL_FIELD: PAGE_URL, "title": "标题", "content": "摘要"}]),
+    )
+    found = _run_fetch(session, QUESTION, (prior,))
+    assert page.calls == [PAGE_URL]
+    assert PAGE_BODY in found
+
+
+def test_fetch_page_keeps_a_url_from_a_long_search_result(monkeypatch) -> None:
+    """搜索结果很长时仍是完整 JSON，里面的地址可以抓。"""
+    monkeypatch.setenv("TAVILY_API_KEY", "present")
+    page = RecordingPage(PAGE_BODY)
+    target = "https://example.com/rules/long"
+    snippet = "甲" * LONG_SNIPPET_CHARS
+    hits = [
+        {
+            URL_FIELD: f"https://example.com/rules/{index}",
+            "title": "标题",
+            "content": snippet,
+        }
+        for index in range(SEARCH_ROW_COUNT)
+    ]
+    hits[0][URL_FIELD] = target
+    chat = ScriptChat([
+        ChatReply("", WEB_TOOL, json.dumps({"query": QUERY})),
+        ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: target})),
+    ])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        _FixedSearch(hits),
+        chat,
+        MemoryArchive(),
+        page_client=page,
+    )
+    first = session.step(TurnState((QUESTION,), "", (), THIS_CONVERSATION))
+    assert first.tool_name is not None
+    found = session.run(first.tool_name)
+    rows = json.loads(found)
+    assert rows[0][URL_FIELD] == target
+    second = session.step(TurnState(
+        (QUESTION,),
+        "",
+        (ToolObservation(first.tool_name, found),),
+        THIS_CONVERSATION,
+    ))
+    assert second.tool_name is not None
+    assert PAGE_BODY in session.run(second.tool_name)
+    assert page.calls == [target]
+
+
+def test_fetch_page_rejects_a_malformed_url_without_calling() -> None:
+    """坏端口不会让这一步抛错，也不会调用客户端。"""
+    page = RecordingPage(PAGE_BODY)
+    bad = "https://example.com:99999/rules"
+    chat = ScriptChat([
+        ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: bad})),
+    ])
+    found = _run_fetch(_session(chat, page), f"请看 {bad} 以及 {PAGE_URL}")
+    assert page.calls == []
+    assert found == FETCH_DENIED
+
+
+def test_fetch_page_still_reads_a_real_url_beside_a_malformed_one() -> None:
+    """原文里另有一条坏地址时，合法地址仍能抓。"""
+    page = RecordingPage(PAGE_BODY)
+    bad = "https://example.com:99999/rules"
+    chat = ScriptChat([
+        ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: PAGE_URL})),
+    ])
+    found = _run_fetch(_session(chat, page), f"请看 {PAGE_URL} 以及 {bad}")
+    assert page.calls == [PAGE_URL]
+    assert found == PAGE_BODY
+
+
+def test_fetch_page_without_a_client_does_not_fetch() -> None:
+    """没有抓页客户端时直接拒绝，不访问网络。"""
+    chat = ScriptChat([
+        ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: PAGE_URL})),
+    ])
+    found = _run_fetch(_session(chat), f"请看 {PAGE_URL}")
+    assert found == FETCH_DENIED
+
+
+def test_fetch_page_skips_unseen_and_blocked_urls() -> None:
+    """没出现过的地址和内网地址都不调用客户端。"""
+    page = RecordingPage(PAGE_BODY)
+    unseen = _session(
+        ScriptChat([ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: PAGE_URL}))]),
+        page,
+    )
+    blocked = _session(
+        ScriptChat([
+            ChatReply("", FETCH_TOOL_NAME, json.dumps({URL_FIELD: BLOCKED_URL})),
+        ]),
+        page,
+    )
+    unseen_text = _run_fetch(unseen, QUESTION)
+    blocked_text = _run_fetch(blocked, f"请看 {BLOCKED_URL}")
+    assert page.calls == []
+    assert unseen_text == FETCH_DENIED
+    assert blocked_text == FETCH_DENIED
 
 
 def test_file_search_returns_only_this_conversations_matching_line() -> None:
@@ -471,6 +638,35 @@ def test_memory_search_without_a_conversation_is_empty() -> None:
     step = session.step(TurnState((QUESTION,), "", ()))
     assert step.tool_name is not None
     assert session.run(step.tool_name) == "这个对话还没有换下的原文。"
+
+
+def _session(chat: ScriptChat, page: RecordingPage | None = None) -> LiveSession:
+    return LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+        page_client=page,
+    )
+
+
+def _named_spec(tools: list[dict[str, object]], name: str) -> dict[str, object]:
+    for item in tools:
+        function = item["function"]
+        if isinstance(function, dict) and function.get("name") == name:
+            return item
+    raise AssertionError(name)
+
+
+def _run_fetch(
+    session: LiveSession,
+    question: str,
+    tools: tuple[ToolObservation, ...] = (),
+) -> str:
+    step = session.step(TurnState((question,), "", tools, THIS_CONVERSATION))
+    assert step.tool_name is not None
+    return session.run(step.tool_name)
 
 
 def _file_hit(files: tuple[ConversationFile, ...], query: str) -> str:
