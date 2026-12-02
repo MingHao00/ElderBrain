@@ -37,6 +37,7 @@ STATUS_BY_TOOL = (
     ("rag_search", "检索规则"),
     ("web_search", "搜索"),
     ("fetch_page", "抓页"),
+    ("file_search", "搜索文件"),
 )
 
 

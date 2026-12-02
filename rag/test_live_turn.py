@@ -1,4 +1,4 @@
-"""注入的模型按一步返回，工具只执行检索、网页搜索和记忆搜索。"""
+"""注入的模型按一步返回，工具只执行检索、网页搜索、记忆搜索和本场文件搜索。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from langchain_core.messages import AIMessage, BaseMessage
 
 from agent_memory import KEEP_TAIL, MemoryArchive, memory_search
+from file_search import ConversationFile
 from live_turn import (
     ARG_SEP,
     MEMORY_TOOL,
@@ -35,6 +36,14 @@ THIS_CONVERSATION = "conv-this"
 OTHER_CONVERSATION = "conv-other"
 THIS_MEMORY = "本场记下的火球术射程"
 OTHER_MEMORY = "别场记下的火球术射程"
+FILE_TOOL_NAME = "file_search"
+FILE_NAME = "火球.txt"
+HIT_LINE = "火球术射程 150 尺。"
+REST_LINE = "后面的施法时间不该返回。"
+OTHER_LINE = "别场文件里的火球术射程"
+MISS_LINE = "只有施法时间。"
+NO_FILE_TEXT = "这个对话还没有可搜索的文件。"
+NO_HIT_TEXT = "没有命中的行。"
 STREAM_HEAD = "火球"
 STREAM_TAIL = "术射程见原文。"
 EARLY_A = "被换下的火球术规则甲"
@@ -150,6 +159,48 @@ def test_memory_search_returns_only_this_conversation() -> None:
     assert OTHER_MEMORY not in stepped
     assert THIS_MEMORY in streamed
     assert OTHER_MEMORY not in streamed
+
+
+def test_file_search_is_offered_with_the_other_tools() -> None:
+    """本场文件搜索和规则、网页、记忆一起交给模型。"""
+    chat = ScriptChat([ChatReply(FINAL_TEXT, "", "")])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+    )
+    session.step(TurnState((QUESTION,), "", ()))
+    names = [item["function"]["name"] for item in chat.tool_lists[0]]
+    assert FILE_TOOL_NAME in names
+
+
+def test_file_search_returns_only_this_conversations_matching_line() -> None:
+    """只返回本场命中的那一行，不带回整份文件，也不带回别场。"""
+    files = (
+        ConversationFile(THIS_CONVERSATION, FILE_NAME, f"{HIT_LINE}\n{REST_LINE}"),
+        ConversationFile(OTHER_CONVERSATION, FILE_NAME, OTHER_LINE),
+    )
+    found = _file_hit(files, "火球术")
+    payload = json.loads(found)
+    assert payload == [{"filename": FILE_NAME, "text": HIT_LINE}]
+    assert REST_LINE not in found
+    assert OTHER_LINE not in found
+
+
+def test_file_search_without_files_says_the_conversation_has_none() -> None:
+    """这一场没有文件时，工具说明没有可搜索的文件。"""
+    found = _file_hit((), "火球术")
+    assert found == NO_FILE_TEXT
+
+
+def test_file_search_miss_says_no_line() -> None:
+    """本场有文件但没有命中时，工具只说明没有命中的行。"""
+    files = (ConversationFile(THIS_CONVERSATION, FILE_NAME, MISS_LINE),)
+    found = _file_hit(files, "火球术")
+    assert found == NO_HIT_TEXT
+    assert MISS_LINE not in found
 
 
 def test_short_history_is_sent_without_a_summary() -> None:
@@ -391,6 +442,24 @@ def test_memory_search_without_a_conversation_is_empty() -> None:
     step = session.step(TurnState((QUESTION,), "", ()))
     assert step.tool_name is not None
     assert session.run(step.tool_name) == "这个对话还没有换下的原文。"
+
+
+def _file_hit(files: tuple[ConversationFile, ...], query: str) -> str:
+    chat = ScriptChat([
+        ChatReply("", FILE_TOOL_NAME, json.dumps({"query": query})),
+    ])
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+        files=files,
+    )
+    step = session.step(TurnState((QUESTION,), "", (), THIS_CONVERSATION))
+    assert step.tool_name is not None
+    assert FILE_TOOL_NAME in step.tool_name
+    return session.run(step.tool_name)
 
 
 def _memory_hit(archive: MemoryArchive, stream: bool) -> str:

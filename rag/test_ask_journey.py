@@ -222,15 +222,24 @@ def _browse(origin: str, mail: CodeMail, tool: GateTool) -> None:
             browser.close()
 
 
+def _open_account(page: Page) -> None:
+    page.locator("#accountButton").click()
+    expect(page.locator("#accountPanel")).to_be_visible()
+
+
 def _login(page: Page, origin: str, mail: CodeMail) -> None:
     with page.expect_response(_is_session) as caught:
         page.goto(origin + "/", wait_until="domcontentloaded")
     assert caught.value.ok
+    # 登录表单在账号对话框里，页面上默认不显示。
+    _open_account(page)
     page.locator("#loginEmail").fill(EMAIL)
     page.locator("#sendCodeButton").click()
     page.locator("#loginCode").fill(_read_code(page, mail))
     page.locator("#verifyCodeButton").click()
     expect(page.locator("#loggedIn")).to_be_visible()
+    page.locator("#accountClose").click()
+    expect(page.locator("#accountPanel")).to_be_hidden()
 
 
 def _read_code(page: Page, mail: CodeMail) -> str:
@@ -266,6 +275,7 @@ def _refresh_drops_turn(page: Page) -> None:
     with page.expect_response(_is_conversation_list) as caught:
         page.reload(wait_until="networkidle")
     assert caught.value.ok
+    _open_account(page)
     expect(page.locator("#loggedIn")).to_be_visible()
     text = page.locator("#messagesContainer").inner_text()
     assert LONGER_TEXT not in text

@@ -93,6 +93,33 @@ def test_round_streams_delta_replace_and_done_without_tool_bits() -> None:
     assert tool.calls == 1
 
 
+def test_file_search_status_hides_the_tool_name() -> None:
+    """文件搜索的公开状态不包含工具名。"""
+    steps = [
+        ModelStep(FIRST_TEXT, "file_search"),
+        ModelStep(FINAL_TEXT, None),
+    ]
+    with opened_auth() as auth:
+        _account, headers = session_headers(auth, "ask-file@example.com")
+        app = build_web_app(
+            IdleRag(),
+            auth,
+            ScriptModel(steps),
+            ReadyTool(HOLD_RESULT),
+        )
+        with TestClient(app) as client:
+            response = client.post(
+                PATH_ASK,
+                content=_body({"question": QUESTION}),
+                headers=headers,
+            )
+    events = parse_sse(response.content)
+    blob = response.content.decode("utf-8")
+    assert response.status_code == HTTP_OK
+    assert events[1][1] == {"text": "搜索文件"}
+    assert "file_search" not in blob
+
+
 def test_empty_question_and_missing_id_stay_http() -> None:
     """空问题、暂停和继续缺对话号都在流开始前拒绝。"""
     with opened_auth() as auth:

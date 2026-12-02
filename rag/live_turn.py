@@ -1,4 +1,4 @@
-"""把对话模型和三个工具接成提问运行时的一步。"""
+"""把对话模型和四个只读工具接成提问运行时的一步。"""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ from modules.published_retrieval import (
     PublishedHybridSearch,
     parent_sections_from_chunks,
 )
+from file_search import ConversationFile, search_conversation_files
 from rag_search import PinnedIndex, SearchParents, rag_search
 from turn_run import ModelStep, TurnState
 from web_agent import RULES_SKILL, SYSTEM_PROMPT, TOOL_RUN_LIMIT
@@ -40,12 +41,15 @@ QUERY_FIELD = "query"
 RAG_TOOL = "rag_search"
 WEB_TOOL = "web_search"
 MEMORY_TOOL = "memory_search"
-TOOL_NAMES = frozenset({RAG_TOOL, WEB_TOOL, MEMORY_TOOL})
+FILE_TOOL = "file_search"
+TOOL_NAMES = frozenset({RAG_TOOL, WEB_TOOL, MEMORY_TOOL, FILE_TOOL})
 ROLE_SYSTEM = "system"
 ROLE_USER = "user"
 ROLE_ASSISTANT = "assistant"
 NO_WEB = "没有网页结果。"
 NO_MEMORY = "这个对话还没有换下的原文。"
+NO_FILE = "这个对话还没有可搜索的文件。"
+NO_FILE_HIT = "没有命中的行。"
 NO_TOOL = "没有这个工具。"
 EMPTY_REPLY = "生成接口没有返回正文"
 SUMMARY_INSTRUCTION = "把这些较早的对话收成一段摘要，保留问题、数字和结论。不要调用工具。"
@@ -92,6 +96,7 @@ class LiveSession:
         window_tokens: int = QWEN_TIER_256K,
         count_tokens: CountTokens | None = None,
         summarize: Summarize | None = None,
+        files: Sequence[ConversationFile] = (),
     ) -> None:
         self._pinned = pinned
         self._search_parents = search_parents
@@ -101,6 +106,7 @@ class LiveSession:
         self._window = window_tokens
         self._count = count_tokens or _count_chars
         self._summarize = summarize
+        self._files = tuple(files)
         self._pending: dict[str, tuple[str, str, str]] = {}
         self._issued = 0
         self._issue_lock = threading.Lock()
@@ -159,6 +165,8 @@ class LiveSession:
             return _clip(_web_text(query, self._search_client))
         if name == MEMORY_TOOL:
             return _clip(_memory_text(self._archive, conversation_id, query))
+        if name == FILE_TOOL:
+            return _clip(_file_text(conversation_id, query, self._files))
         return NO_TOOL
 
     def _token(self) -> str:
@@ -472,6 +480,22 @@ def _qwen_request(
     return {**payload, "tools": tools, "tool_choice": TOOL_CHOICE_AUTO}
 
 
+def _file_text(
+    conversation_id: str,
+    query: str,
+    files: Sequence[ConversationFile],
+) -> str:
+    """只交回本场命中行。没有文件和没有命中要分开说。"""
+    own = [item for item in files if item.conversation_id == conversation_id]
+    if not own:
+        return NO_FILE
+    hits = search_conversation_files(conversation_id, query, own)
+    if not hits:
+        return NO_FILE_HIT
+    rows = [{"filename": hit.filename, "text": hit.text} for hit in hits]
+    return json.dumps(rows, ensure_ascii=False)
+
+
 def _memory_text(archive: MemoryArchive, conversation_id: str, query: str) -> str:
     found = memory_search(archive, conversation_id, query)
     if not found:
@@ -490,6 +514,7 @@ def _specs() -> list[dict[str, object]]:
         _spec(RAG_TOOL, "检索已发布规则，只返回父节。"),
         _spec(WEB_TOOL, "搜索网页。"),
         _spec(MEMORY_TOOL, "搜索本对话里被压缩换下的原文。"),
+        _spec(FILE_TOOL, "搜索本场用户发来的文件，只返回命中的行。"),
     ]
 
 
