@@ -94,10 +94,12 @@
     </div>
     <div class="account-panel">
       <div id="loggedOut">
-        <input id="loginEmail" type="email" placeholder="邮箱" autocomplete="username">
+        <label class="account-label" for="loginEmail">邮箱</label>
+        <input id="loginEmail" type="email" autocomplete="username">
         <button id="sendCodeButton" type="button">发送验证码</button>
+        <label class="account-label" for="loginCode">验证码</label>
         <input id="loginCode" type="text" inputmode="numeric"
-          placeholder="验证码" autocomplete="one-time-code">
+          autocomplete="one-time-code">
         <button id="verifyCodeButton" type="button">登录</button>
         <a class="account-link" id="githubLogin" href="/api/auth/github/start">GitHub 登录</a>
         <div class="account-status" id="loginStatus"></div>

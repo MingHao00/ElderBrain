@@ -227,6 +227,13 @@ function setSidebarOpen(open) {
   const visible = open && narrowScreen.matches;
   document.body.classList.toggle(SIDEBAR_OPEN_CLASS, visible);
   sidebarToggle.setAttribute(ARIA_EXPANDED, visible ? OPEN_STATE : CLOSED_STATE);
+  const main = document.querySelector(".chat-container");
+  if (main) {
+    main.inert = visible;
+  }
+  if (visible) {
+    sidebarClose.focus();
+  }
 }
 
 function toggleSidebar() {
@@ -272,15 +279,9 @@ function onAccountClosed() {
   accountButton.setAttribute(ARIA_EXPANDED, CLOSED_STATE);
 }
 
-function clickInside(element, event) {
-  const rect = element.getBoundingClientRect();
-  const insideX = event.clientX >= rect.left && event.clientX <= rect.right;
-  const insideY = event.clientY >= rect.top && event.clientY <= rect.bottom;
-  return insideX && insideY;
-}
-
 function onAccountBackdrop(event) {
-  if (clickInside(accountPanel, event)) {
+  // 键盘激活按钮时点击坐标是原点，不能靠坐标判断是不是点在外面。
+  if (event.target !== accountPanel) {
     return;
   }
   closeAccount();

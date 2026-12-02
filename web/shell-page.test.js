@@ -73,4 +73,8 @@ test('sidebar toggle is added without replacing send or history handlers', () =>
   assert.match(js, /chatHistory\.addEventListener\("click", onHistoryClick\)/)
   assert.match(js, /document\.querySelector\("\.new-chat-btn"\)\.addEventListener\("click", startNewChat\)/)
   assert.equal(js.includes('console.log'), false)
+  assert.match(js, /event\.target !== accountPanel/)
+  assert.match(js, /sidebarClose\.focus\(\)/)
+  assert.match(readPage('index.html'), /for="loginEmail"/)
+  assert.match(readPage('index.html'), /for="loginCode"/)
 })

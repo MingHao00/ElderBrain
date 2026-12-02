@@ -32,6 +32,7 @@
   const POST_METHOD = 'POST'
   const EVENT_DELTA = 'delta'
   const EVENT_REPLACE = 'replace'
+  const EVENT_STATUS = 'status'
   const EVENT_PAUSED = 'paused'
   const EVENT_DONE = 'done'
   const EVENT_ERROR = 'error'
@@ -40,7 +41,7 @@
   const FIELD_DETAIL = 'detail'
   /** 还没开始提问时的视图。 */
   function idleState() {
-    return {phase: PHASE_IDLE, bubble: '', detail: '', messages: []}
+    return {phase: PHASE_IDLE, bubble: '', detail: '', status: '', messages: []}
   }
   /** 还没收到字节的 SSE 缓冲。 */
   function emptyParser() {
@@ -48,11 +49,11 @@
   }
   /** 新的一轮开始，清掉上一轮气泡。 */
   function beginStream(state) {
-    return copyState(state, {phase: PHASE_STREAMING, bubble: '', detail: ''})
+    return copyState(state, {phase: PHASE_STREAMING, bubble: '', detail: '', status: ''})
   }
   /** 继续同一轮，保留已经显示的半截正文。 */
   function resumeStream(state) {
-    return copyState(state, {phase: PHASE_STREAMING, detail: ''})
+    return copyState(state, {phase: PHASE_STREAMING, detail: '', status: ''})
   }
   /** 把新到的字节交给分帧，视图本身不解析 SSE。 */
   function feedSse(parser, chunk, flush) {
@@ -64,7 +65,7 @@
     }
     return page.AskSse
   }
-  /** 返回新视图，不改入参。不再把 version 或 sentence 拼进气泡。 */
+  /** 返回新视图，不改入参。状态行不写进气泡，整段改写才替换正文。 */
   function applyEvent(state, event) {
     const name = eventName(event)
     const data = eventData(event)
@@ -74,10 +75,14 @@
     if (name === EVENT_REPLACE) {
       return copyState(state, {bubble: fieldText(data, FIELD_TEXT)})
     }
+    if (name === EVENT_STATUS) {
+      return copyState(state, {status: fieldText(data, FIELD_TEXT)})
+    }
     if (name === EVENT_PAUSED) {
       return copyState(state, {
         phase: PHASE_PAUSED,
         bubble: fieldText(data, FIELD_PARTIAL),
+        status: '',
       })
     }
     if (name === EVENT_DONE) {
@@ -85,12 +90,14 @@
         phase: PHASE_DONE,
         bubble: fieldText(data, FIELD_TEXT),
         detail: '',
+        status: '',
       })
     }
     if (name === EVENT_ERROR) {
       return copyState(state, {
         phase: PHASE_ERROR,
         detail: fieldText(data, FIELD_DETAIL),
+        status: '',
       })
     }
     return copyState(state, {})
@@ -127,6 +134,7 @@
       phase: paused ? PHASE_PAUSED : PHASE_IDLE,
       bubble: paused ? partial : '',
       detail: '',
+      status: '',
       messages: source.map(copyMessage),
     }
   }
@@ -146,6 +154,7 @@
       phase: valueOr(patch.phase, current.phase),
       bubble: valueOr(patch.bubble, current.bubble),
       detail: valueOr(patch.detail, current.detail),
+      status: valueOr(patch.status, statusOf(current)),
       messages: valueOr(patch.messages, current.messages),
     }
   }
@@ -154,6 +163,9 @@
   }
   function textOf(state) {
     return state && typeof state.bubble === 'string' ? state.bubble : ''
+  }
+  function statusOf(state) {
+    return state && typeof state.status === 'string' ? state.status : ''
   }
   function eventName(event) {
     return event && typeof event.event === 'string' ? event.event : ''

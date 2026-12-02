@@ -38,6 +38,11 @@
   padding: 8px 12px 8px;
 }
 
+.account-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
 .account-panel input,
 .account-panel button,
 .account-link {
