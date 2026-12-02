@@ -119,6 +119,62 @@ def test_hit_count_does_not_exceed_limit() -> None:
     assert [hit.text for hit in found] == lines[:MATCH_LIMIT]
 
 
+def test_blank_query_returns_no_hits() -> None:
+    """首尾空白去掉后为空。行内容与查询相同，才能拦住漏掉 strip 的实现。"""
+    blank = " \t"
+    files = (
+        ConversationFile(
+            conversation_id=THIS_CONVERSATION,
+            filename=NOTES_NAME,
+            text=blank,
+        ),
+    )
+    assert search_conversation_files(THIS_CONVERSATION, blank, files) == []
+
+
+def test_unknown_conversation_returns_no_hits() -> None:
+    files = (
+        ConversationFile(
+            conversation_id=THIS_CONVERSATION,
+            filename=NOTES_NAME,
+            text=HIT_LINE,
+        ),
+    )
+    assert search_conversation_files("conv-missing", QUERY, files) == []
+
+
+def test_limit_counts_only_this_conversation_across_files() -> None:
+    first_lines = [f"{QUERY}-前{index}" for index in range(3)]
+    other_lines = [f"{QUERY}-别场{index}" for index in range(MATCH_LIMIT + EXTRA_MATCHES)]
+    second_lines = [f"{QUERY}-后{index}" for index in range(4)]
+    files = (
+        ConversationFile(THIS_CONVERSATION, "first.txt", "\n".join(first_lines)),
+        ConversationFile(OTHER_CONVERSATION, OTHER_NAME, "\n".join(other_lines)),
+        ConversationFile(THIS_CONVERSATION, "second.txt", "\n".join(second_lines)),
+    )
+    found = search_conversation_files(THIS_CONVERSATION, QUERY, files)
+    assert [hit.text for hit in found] == first_lines + second_lines[:2]
+
+
+def test_plus_sign_is_literal() -> None:
+    files = (
+        ConversationFile(THIS_CONVERSATION, NOTES_NAME, "a+\nC++\naaa"),
+    )
+    found = search_conversation_files(THIS_CONVERSATION, "a+", files)
+    assert found == [FileSnippet(filename=NOTES_NAME, text="a+")]
+
+
+def test_search_uses_the_full_text_not_the_head() -> None:
+    """开头只用于放进对话。搜索必须看到被裁掉的后文。"""
+    head = HEAD_CHAR * TEXT_HEAD_LIMIT
+    tail_line = f"后文里的{QUERY}"
+    full = head + "\n" + tail_line
+    assert TAIL_MARKER not in keep_text_head(full + TAIL_MARKER)
+    files = (ConversationFile(THIS_CONVERSATION, NOTES_NAME, full),)
+    found = search_conversation_files(THIS_CONVERSATION, QUERY, files)
+    assert found == [FileSnippet(filename=NOTES_NAME, text=tail_line)]
+
+
 def test_query_is_matched_as_literal_text() -> None:
     files = (
         ConversationFile(
