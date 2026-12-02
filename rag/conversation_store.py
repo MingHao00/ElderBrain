@@ -146,8 +146,11 @@ def delete_conversation(db: AuthDb, user_id: str, conversation_id: str) -> bool:
         _ensure(conn)
         if not _belongs(conn, user_id, conversation_id):
             return False
+        from conversation_files import take_file_ids, unlink_ids
+        removed = take_file_ids(conn, conversation_id)
         _delete_rows(conn, conversation_id)
-        return True
+    unlink_ids(db.path, removed)
+    return True
 
 
 def commit_turn(

@@ -24,6 +24,7 @@ from ask_runtime import (
 )
 from auth_constants import ERR_ANSWER_FAILED
 from auth_session import now_seconds
+from conversation_files import mark_introduced
 from conversation_store import commit_turn, conversation_messages, conversation_owner
 from turn_run import TOOL_CONTENT_TYPE, ModelStep, ToolObservation, TurnCheckpoint, TurnState
 
@@ -247,6 +248,8 @@ def _commit(ready: AskReady, messages: tuple[str, ...], final: str) -> None:
         None,
         now_seconds(),
     )
+    if stored_id is not None:
+        mark_introduced(ready.auth.db, ready.user_id, ready.conversation_id)
 
 
 def _committed(ready: AskReady) -> str:

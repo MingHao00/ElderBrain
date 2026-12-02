@@ -34,6 +34,7 @@ from auth_constants import (
 )
 from auth_routes import route_api
 from auth_session import Visitor, now_seconds
+from conversation_files import question_with_new_files
 from conversation_store import (
     MESSAGE_ROLE_ASSISTANT,
     MESSAGE_ROLE_USER,
@@ -189,7 +190,8 @@ def _live(
         )
     held = _hold(runtime, conversation_id)
     runtime.store.delete(thread_of(conversation_id))
-    return _fresh(auth, runtime, visitor, held, conversation_id, question)
+    asked = question_with_new_files(auth.db, visitor.user_id, conversation_id, question)
+    return _fresh(auth, runtime, visitor, held, conversation_id, asked)
 
 
 def _resumed(

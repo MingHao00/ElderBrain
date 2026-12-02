@@ -189,6 +189,35 @@ def test_file_search_returns_only_this_conversations_matching_line() -> None:
     assert OTHER_LINE not in found
 
 
+def test_file_lookup_reads_the_stored_text_not_the_startup_list() -> None:
+    """上传后的查询函数优先于启动时的空列表，后文仍能命中。"""
+    stored = ConversationFile(THIS_CONVERSATION, FILE_NAME, f"{HIT_LINE}\n{REST_LINE}")
+    startup = ConversationFile(THIS_CONVERSATION, FILE_NAME, MISS_LINE)
+    chat = ScriptChat([
+        ChatReply("", FILE_TOOL_NAME, json.dumps({"query": "火球术"})),
+    ])
+
+    def lookup(conversation_id: str) -> tuple[ConversationFile, ...]:
+        if conversation_id == THIS_CONVERSATION:
+            return (stored,)
+        return ()
+
+    session = LiveSession(
+        PinnedIndex(VERSION),
+        _parents([]),
+        RecordingSearch(),
+        chat,
+        MemoryArchive(),
+        files=(startup,),
+        file_lookup=lookup,
+    )
+    step = session.step(TurnState((QUESTION,), "", (), THIS_CONVERSATION))
+    assert step.tool_name is not None
+    found = session.run(step.tool_name)
+    assert json.loads(found) == [{"filename": FILE_NAME, "text": HIT_LINE}]
+    assert MISS_LINE not in found
+
+
 def test_file_search_without_files_says_the_conversation_has_none() -> None:
     """这一场没有文件时，工具说明没有可搜索的文件。"""
     found = _file_hit((), "火球术")

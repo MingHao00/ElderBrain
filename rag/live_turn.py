@@ -58,6 +58,7 @@ RESULT_CHAR_LIMIT = 4000
 TRUNCATED = "结果已截断。"
 TAVILY_API_KEY = "TAVILY_API_KEY"
 TOOL_CHOICE_AUTO = "auto"
+FileLookup = Callable[[str], Sequence[ConversationFile]]
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,7 @@ class LiveSession:
         count_tokens: CountTokens | None = None,
         summarize: Summarize | None = None,
         files: Sequence[ConversationFile] = (),
+        file_lookup: FileLookup | None = None,
     ) -> None:
         self._pinned = pinned
         self._search_parents = search_parents
@@ -107,6 +109,7 @@ class LiveSession:
         self._count = count_tokens or _count_chars
         self._summarize = summarize
         self._files = tuple(files)
+        self._lookup = file_lookup
         self._pending: dict[str, tuple[str, str, str]] = {}
         self._issued = 0
         self._issue_lock = threading.Lock()
@@ -166,8 +169,14 @@ class LiveSession:
         if name == MEMORY_TOOL:
             return _clip(_memory_text(self._archive, conversation_id, query))
         if name == FILE_TOOL:
-            return _clip(_file_text(conversation_id, query, self._files))
+            return _clip(_file_text(conversation_id, query, self._known_files(conversation_id)))
         return NO_TOOL
+
+    def _known_files(self, conversation_id: str) -> Sequence[ConversationFile]:
+        """上传之后按对话号现查。没有查询函数时用构造时传入的列表。"""
+        if self._lookup is None:
+            return self._files
+        return self._lookup(conversation_id)
 
     def _token(self) -> str:
         """记号只在这一把锁里增加，避免两场同时组工具名时撞车。"""
@@ -258,6 +267,7 @@ def open_live_turn(
     search_client: SearchClient,
     chat: ChatClient,
     archive: MemoryArchive | None = None,
+    file_lookup: FileLookup | None = None,
 ) -> tuple[BoundTurn, Callable[[str], str]]:
     """返回同一会话的模型和工具。模型既能整步调用，也有 stream_step。"""
     session = LiveSession(
@@ -266,6 +276,7 @@ def open_live_turn(
         search_client,
         chat,
         archive if archive is not None else MemoryArchive(),
+        file_lookup=file_lookup,
     )
     return BoundTurn(session), session.run
 

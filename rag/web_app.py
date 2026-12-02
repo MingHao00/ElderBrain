@@ -27,6 +27,8 @@ from ask_runtime import AskDenied, AskRuntime, denied_response
 from auth_routes import route_api
 from turn_run import CheckpointStore, TurnModel, TurnTool
 from demo_answer import MAX_BODY_BYTES, present_answer
+from file_extract import ERR_TOO_LARGE, FILE_MAX_BYTES, Extract, read_document_text, read_image_text
+from file_routes import handle_files
 from demo_server import (
     CONTENT_TYPES,
     WEB_DIR,
@@ -56,6 +58,8 @@ def build_web_app(
     model: TurnModel | None = None,
     tool: TurnTool | None = None,
     store: CheckpointStore | None = None,
+    read_document: Extract | None = None,
+    read_image: Extract | None = None,
 ) -> FastAPI:
     """装上检索和账号库。文档页关掉，避免盖住原来的 404。"""
     app = FastAPI(
@@ -69,6 +73,8 @@ def build_web_app(
     app.state.answer = answer_with(rag)
     app.state.on_failure = _report_failure
     app.state.runtime = AskRuntime(model, tool, store)
+    app.state.read_document = read_document or read_document_text
+    app.state.read_image = read_image or read_image_text
     app.add_exception_handler(AskDenied, denied_response)
     app.middleware("http")(_capture_body)
     _mount(app)
@@ -116,7 +122,7 @@ async def _capture_body(
     call_next: Callable[[Request], Awaitable[Response]],
 ) -> Response:
     raw = request.headers.get("content-length")
-    if request.method == POST_METHOD and _length_problem(raw) is None:
+    if request.method == POST_METHOD and _length_problem(request.url.path, raw) is None:
         request.state.body = await request.body()
     else:
         request.state.body = b""
@@ -151,11 +157,24 @@ def _api(request: Request, method: str) -> Response:
     loaded = _post_body(request, auth) if method == POST_METHOD else b""
     if isinstance(loaded, Outgoing):
         return _to_response(loaded)
-    routed = _routed(auth, rag, _incoming(request, method, loaded))
+    routed = _routed(request, auth, rag, _incoming(request, method, loaded))
     return attach_pause(request, routed)
 
 
-def _routed(auth: AuthApp, rag: ElderBrainRag, incoming: Incoming) -> Response:
+def _routed(
+    request: Request,
+    auth: AuthApp,
+    rag: ElderBrainRag,
+    incoming: Incoming,
+) -> Response:
+    filed = handle_files(
+        auth,
+        incoming,
+        request.app.state.read_document,
+        request.app.state.read_image,
+    )
+    if filed is not None:
+        return _to_response(filed)
     try:
         outgoing = route_api(auth, incoming, answer_with(rag), _report_failure)
     except Exception as exc:
@@ -166,7 +185,7 @@ def _routed(auth: AuthApp, rag: ElderBrainRag, incoming: Incoming) -> Response:
 
 def _post_body(request: Request, auth: AuthApp) -> bytes | Outgoing:
     raw = request.headers.get("content-length")
-    problem = _length_problem(raw)
+    problem = _length_problem(request.url.path, raw)
     if problem is not None:
         return _reject_body(request.url.path, problem, auth, raw)
     length = 0 if raw is None else int(raw)
@@ -174,22 +193,32 @@ def _post_body(request: Request, auth: AuthApp) -> bytes | Outgoing:
 
 
 def _reject_body(path: str, text: str, auth: AuthApp, raw: str | None) -> Outgoing:
-    outgoing = _body_error(path, text)
+    if text == ERR_TOO_LARGE:
+        outgoing = json_error(HTTP_UNPROCESSABLE, text)
+    else:
+        outgoing = _body_error(path, text)
     if outgoing.status == HTTP_UNPROCESSABLE:
         write_quietly(lambda: _record_oversize(auth.db, text, outgoing.status, raw))
     return outgoing
 
 
-def _length_problem(raw: str | None) -> str | None:
+def _length_problem(path: str, raw: str | None) -> str | None:
     if raw is None:
         return None
     try:
         length = int(raw)
     except ValueError:
         return ERR_JSON
-    if length < 0 or length > MAX_BODY_BYTES:
-        return QUESTION_TOO_LONG
+    limit, too_long = _body_limit(path)
+    if length < 0 or length > limit:
+        return too_long
     return None
+
+
+def _body_limit(path: str) -> tuple[int, str]:
+    if path.startswith("/api/conversations/") and path.endswith("/files"):
+        return FILE_MAX_BYTES, ERR_TOO_LARGE
+    return MAX_BODY_BYTES, QUESTION_TOO_LONG
 
 
 def _incoming(request: Request, method: str, body: bytes) -> Incoming:

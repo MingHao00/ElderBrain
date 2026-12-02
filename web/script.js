@@ -36,6 +36,13 @@ continueButton.addEventListener("click", continueTurn);
 document.querySelector(".new-chat-btn").addEventListener("click", startNewChat);
 document.getElementById("clearChat").addEventListener("click", clearCurrent);
 chatHistory.addEventListener("click", onHistoryClick);
+const attachButton = document.getElementById("attachButton");
+const fileInput = document.createElement("input");
+fileInput.type = "file";
+fileInput.hidden = true;
+document.body.appendChild(fileInput);
+attachButton.addEventListener("click", onAttach);
+fileInput.addEventListener("change", onFileChosen);
 syncButtons();
 if (window.elderbrainSessionReady) {
   boot();
@@ -57,6 +64,7 @@ function onKeyDown(event) {
   }
 }
 function boot() {
+  syncAttach();
   loadList().then(function () {
     if (!conversations.length) {
       showBlank();
@@ -204,6 +212,69 @@ function csrfToken() {
     return window.elderbrainCsrf();
   }
   return "";
+}
+const FILE_FAILED = "文件没有上传。";
+const FILES_SUFFIX = "/files";
+function syncAttach() {
+  const signedIn = document.getElementById("loggedIn");
+  attachButton.disabled = !signedIn || signedIn.hidden;
+}
+function onAttach() {
+  if (attachButton.disabled) {
+    return;
+  }
+  fileInput.click();
+}
+function onFileChosen() {
+  const file = fileInput.files && fileInput.files[0];
+  fileInput.value = "";
+  if (!file) {
+    return;
+  }
+  ensureConversation().then(function (id) {
+    return uploadFile(id, file);
+  }).catch(function () {
+    showUnsaved(FILE_FAILED);
+  });
+}
+function ensureConversation() {
+  if (currentId) {
+    return Promise.resolve(currentId);
+  }
+  return fetch(CONVERSATIONS_PATH, authInit("POST")).then(function (response) {
+    if (!response.ok) {
+      throw new Error(FILE_FAILED);
+    }
+    return response.json();
+  }).then(function (payload) {
+    currentId = payload.conversation_id;
+    return loadList().then(function () {
+      chatTitle.textContent = clipTitle(titleOf(currentId));
+      dom.renderSidebar(conversations, currentId, clipTitle);
+      return currentId;
+    });
+  });
+}
+function uploadFile(id, file) {
+  const path = CONVERSATIONS_PATH + "/" + encodeURIComponent(id) + FILES_SUFFIX;
+  return fetch(path, rawInit(file.name, file)).then(function (response) {
+    if (!response.ok) {
+      throw new Error(FILE_FAILED);
+    }
+    attachButton.title = file.name;
+  });
+}
+function rawInit(filename, body) {
+  return {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "X-CSRF-Token": csrfToken(),
+      "X-Filename": encodeURIComponent(filename),
+      "Content-Type": "application/octet-stream",
+    },
+    body: body,
+  };
 }
 
 // 窄屏默认收起。宽度写死是因为媒体查询读不到 CSS 变量，须与样式表 768px 一致。

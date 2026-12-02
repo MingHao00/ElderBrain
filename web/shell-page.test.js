@@ -70,6 +70,7 @@ test('sidebar toggle is added without replacing send or history handlers', () =>
   const js = readPage('script.js')
   assert.match(js, /sidebarToggle/)
   assert.match(js, /sendButton\.addEventListener\("click", onPrimaryClick\)/)
+  assert.match(js, /attachButton\.disabled/)
   assert.match(js, /chatHistory\.addEventListener\("click", onHistoryClick\)/)
   assert.match(js, /document\.querySelector\("\.new-chat-btn"\)\.addEventListener\("click", startNewChat\)/)
   assert.equal(js.includes('console.log'), false)
