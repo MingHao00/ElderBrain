@@ -121,7 +121,7 @@ function takeEvent(event, token) {
     rememberAnswer(view.bubble);
     refreshTitle();
   }
-  if (view.phase !== AskView.PHASE_STREAMING) {
+  if (view.phase !== AskView.PHASE_STREAMING || view.bubble || view.status) {
     typingIndicator.style.display = "none";
   }
   syncButtons();
@@ -191,6 +191,7 @@ function refreshTitle() {
 }
 
 function syncButtons() {
+  paintStatus();
   const buttons = AskView.buttonState(view, messageInput.value);
   sendButton.disabled = buttons.sendDisabled;
   sendButton.setAttribute("aria-label", buttons.sendName);
@@ -201,4 +202,13 @@ function syncButtons() {
   }
   continueButton.hidden = !buttons.continueVisible;
   continueButton.textContent = buttons.continueLabel;
+}
+function paintStatus() {
+  const node = document.getElementById("toolStatus");
+  if (!node) {
+    return;
+  }
+  const text = view && typeof view.status === "string" ? view.status : "";
+  node.hidden = text.length === 0;
+  node.textContent = text;
 }

@@ -205,3 +205,101 @@ function csrfToken() {
   }
   return "";
 }
+
+// 窄屏默认收起。宽度写死是因为媒体查询读不到 CSS 变量，须与样式表 768px 一致。
+const NARROW_SCREEN_QUERY = "(max-width: 768px)";
+const SIDEBAR_OPEN_CLASS = "sidebar-open";
+const ARIA_EXPANDED = "aria-expanded";
+const OPEN_STATE = "true";
+const CLOSED_STATE = "false";
+const ACCOUNT_FIELD_ID = "loginEmail";
+const ACCOUNT_LOGOUT_ID = "logoutButton";
+const SIGNED_OUT_ID = "loggedOut";
+const sidebarToggle = document.getElementById("sidebarToggle");
+const sidebarClose = document.getElementById("sidebarClose");
+const sidebarBackdrop = document.getElementById("sidebarBackdrop");
+const accountButton = document.getElementById("accountButton");
+const accountPanel = document.getElementById("accountPanel");
+const accountClose = document.getElementById("accountClose");
+const narrowScreen = window.matchMedia(NARROW_SCREEN_QUERY);
+
+function setSidebarOpen(open) {
+  const visible = open && narrowScreen.matches;
+  document.body.classList.toggle(SIDEBAR_OPEN_CLASS, visible);
+  sidebarToggle.setAttribute(ARIA_EXPANDED, visible ? OPEN_STATE : CLOSED_STATE);
+  const main = document.querySelector(".chat-container");
+  if (main) {
+    main.inert = visible;
+  }
+  if (visible) {
+    sidebarClose.focus();
+  }
+}
+
+function toggleSidebar() {
+  const open = document.body.classList.contains(SIDEBAR_OPEN_CLASS);
+  setSidebarOpen(!open);
+}
+
+function closeSidebar() {
+  setSidebarOpen(false);
+}
+
+function focusAccountField() {
+  const signedOut = !document.getElementById(SIGNED_OUT_ID).hidden;
+  const targetId = signedOut ? ACCOUNT_FIELD_ID : ACCOUNT_LOGOUT_ID;
+  document.getElementById(targetId).focus();
+}
+
+function openAccount() {
+  if (accountPanel.open) {
+    return;
+  }
+  accountPanel.showModal();
+  accountButton.setAttribute(ARIA_EXPANDED, OPEN_STATE);
+  focusAccountField();
+}
+
+function closeAccount() {
+  if (!accountPanel.open) {
+    return;
+  }
+  accountPanel.close();
+}
+
+function toggleAccount() {
+  if (accountPanel.open) {
+    closeAccount();
+    return;
+  }
+  openAccount();
+}
+
+function onAccountClosed() {
+  accountButton.setAttribute(ARIA_EXPANDED, CLOSED_STATE);
+}
+
+function onAccountBackdrop(event) {
+  // 键盘激活按钮时点击坐标是原点，不能靠坐标判断是不是点在外面。
+  if (event.target !== accountPanel) {
+    return;
+  }
+  closeAccount();
+}
+
+function onShellKeyDown(event) {
+  if (event.key !== "Escape" || accountPanel.open) {
+    return;
+  }
+  closeSidebar();
+}
+
+sidebarToggle.addEventListener("click", toggleSidebar);
+sidebarClose.addEventListener("click", closeSidebar);
+sidebarBackdrop.addEventListener("click", closeSidebar);
+accountButton.addEventListener("click", toggleAccount);
+accountClose.addEventListener("click", closeAccount);
+accountPanel.addEventListener("close", onAccountClosed);
+accountPanel.addEventListener("click", onAccountBackdrop);
+document.addEventListener("keydown", onShellKeyDown);
+narrowScreen.addEventListener("change", closeSidebar);

@@ -1,20 +1,59 @@
+.account-dialog {
+  width: min(20rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 6rem);
+  margin: 4.5rem 1rem auto auto;
+  padding: 4px 4px 8px;
+  border: none;
+  border-radius: var(--radius-panel);
+  background: var(--bg-color);
+  color: var(--text-primary);
+  box-shadow: inset 0 0 0 1px var(--border-color), 0 16px 40px hsl(240 10% 16% / 0.16);
+}
+
+.account-dialog:focus {
+  outline: none;
+}
+
+.account-dialog::backdrop {
+  background: hsl(240 10% 16% / 0.28);
+}
+
+.account-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 0 12px;
+}
+
+.account-dialog-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
 .account-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding: 8px 12px 8px;
+}
+
+.account-label {
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 
 .account-panel input,
 .account-panel button,
 .account-link {
   width: 100%;
-  font-size: 13px;
+  font-size: 14px;
 }
 
 .account-panel input {
-  padding: 8px;
+  padding: 10px 12px;
   border: 1px solid var(--border-color);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--bg-color);
   color: var(--text-primary);
 }
@@ -22,14 +61,35 @@
 .account-panel button,
 .account-link {
   display: block;
-  padding: 8px;
+  padding: 10px 12px;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-pill);
   background: var(--primary);
-  color: white;
+  color: var(--bg-color);
   text-align: center;
   text-decoration: none;
   cursor: pointer;
+}
+
+.user-profile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0 8px;
+}
+
+.account-panel .user-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--primary);
+  color: var(--bg-color);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .account-name {
@@ -40,5 +100,18 @@
 .account-role,
 .account-status {
   font-size: 12px;
+  line-height: 1.4;
   color: var(--text-secondary);
+}
+
+#loggedOut,
+#loggedIn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#loggedOut[hidden],
+#loggedIn[hidden] {
+  display: none;
 }

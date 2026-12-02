@@ -230,6 +230,43 @@ test('paused send stays a send button beside Continue Working', () => {
   assert.equal(ignored.phase, 'idle')
 })
 
+test('status stays out of the bubble until the turn ends', () => {
+  const start = AskView.beginStream(AskView.idleState())
+  const marked = AskView.applyEvent(start, {event: 'status', data: {text: '检索规则'}})
+  const grown = AskView.applyEvent(marked, {event: 'delta', data: {text: '火'}})
+  const writing = AskView.applyEvent(grown, {event: 'status', data: {text: '正在写回答'}})
+  const replaced = AskView.applyEvent(writing, {
+    event: 'replace',
+    data: {text: REPLACED_TEXT},
+  })
+  assert.equal(marked.bubble, '')
+  assert.equal(marked.status, '检索规则')
+  assert.equal(marked.phase, 'streaming')
+  assert.equal(grown.bubble, '火')
+  assert.equal(grown.status, '检索规则')
+  assert.equal(replaced.bubble, REPLACED_TEXT)
+  assert.equal(replaced.status, '正在写回答')
+  assert.equal(writing.bubble, '火')
+  const done = AskView.applyEvent(replaced, {event: 'done', data: {text: REPLACED_TEXT}})
+  assert.equal(done.status, '')
+  assert.equal(done.bubble, REPLACED_TEXT)
+  const paused = AskView.applyEvent(writing, {event: 'paused', data: {partial: '火'}})
+  assert.equal(paused.status, '')
+  const failed = AskView.applyEvent(writing, {event: 'error', data: {detail: '回答失败'}})
+  assert.equal(failed.status, '')
+  assert.equal(failed.bubble, '火')
+  const resumed = AskView.resumeStream(AskView.applyEvent(writing, {
+    event: 'paused',
+    data: {partial: '火'},
+  }))
+  assert.equal(resumed.status, '')
+  assert.equal(resumed.bubble, '火')
+  const restarted = AskView.beginStream(writing)
+  assert.equal(restarted.status, '')
+  assert.equal(restarted.bubble, '')
+  assert.equal(AskView.viewFromConversation({messages: []}).status, '')
+})
+
 test('resume keeps the partial bubble and returns to streaming', () => {
   const paused = AskView.applyEvent(AskView.beginStream(AskView.idleState()), {
     event: 'paused',
