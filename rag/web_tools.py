@@ -16,6 +16,7 @@ CONTENT_FIELD = "content"
 RESULTS_FIELD = "results"
 HTTPS_SCHEME = "https"
 PDF_SUFFIX = ".pdf"
+PDF_EDGE_MARKS = "/."
 LOCALHOST_NAME = "localhost"
 BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost")
 IPV4_MAX_LABELS = 4
@@ -197,7 +198,9 @@ def _host_is_ambiguous(name: str) -> bool:
 
 
 def _is_pdf_path(path: str) -> bool:
-    return _percent_decoded(path).lower().endswith(PDF_SUFFIX)
+    # 末尾的斜线和点不改变文件名，去掉后再判断。
+    trimmed = _percent_decoded(path).lower().rstrip(PDF_EDGE_MARKS)
+    return trimmed.endswith(PDF_SUFFIX)
 
 
 def _is_blocked_hostname(name: str) -> bool:

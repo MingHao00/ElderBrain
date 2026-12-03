@@ -6,7 +6,7 @@ import socket
 import ssl
 import threading
 import http.client
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from urllib.parse import SplitResult, urlsplit
 
 FETCH_TIMEOUT_SECONDS = 15
@@ -19,6 +19,14 @@ NO_PAGE = "没有抓到正文。"
 HTTPS_SCHEME = "https"
 USER_AGENT_HEADER = "User-Agent"
 USER_AGENT = "ElderBrain"
+# Python 3.11 把这些协议分配和任播网段标成公网。
+SPECIAL_USE_NETWORKS = (
+    ip_network("192.0.0.0/24"),
+    ip_network("192.88.99.0/24"),
+    ip_network("192.31.196.0/24"),
+    ip_network("192.52.193.0/24"),
+    ip_network("192.175.48.0/24"),
+)
 IpAddress = IPv4Address | IPv6Address
 
 
@@ -143,9 +151,15 @@ def _is_public_ip(text: str) -> bool:
         addr = ip_address(text)
     except ValueError:
         return False
-    if not _is_global_unicast(addr):
+    if _in_special_use_network(addr) or not _is_global_unicast(addr):
         return False
     return _embedded_is_public(addr)
+
+
+def _in_special_use_network(addr: IpAddress) -> bool:
+    if not isinstance(addr, IPv4Address):
+        return False
+    return any(addr in network for network in SPECIAL_USE_NETWORKS)
 
 
 def _is_global_unicast(addr: IpAddress) -> bool:

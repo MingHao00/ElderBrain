@@ -31,6 +31,12 @@ SIXTO4_PRIVATE = "2002:a00:1::"
 SIXTO4_METADATA = "2002:a9fe:a9fe::"
 SIXTO4_SHARED = "2002:6440:1::"
 SIXTO4_PUBLIC = "2002:808:808::"
+PROTOCOL_ASSIGNMENT_IP = "192.0.0.8"
+SIXTO4_ANYCAST_IP = "192.88.99.1"
+AS112_IP = "192.31.196.1"
+AMT_RELAY_IP = "192.52.193.1"
+DIRECT_DELEGATION_IP = "192.175.48.1"
+SIXTO4_PROTOCOL = "2002:c000:8::"
 BAD_PORT_URL = "https://example.com:99999/rules"
 BAD_BRACKET_URL = "https://[example]/rules"
 HOST_MARK = "example.com"
@@ -147,6 +153,30 @@ def test_site_local_and_private_sixtofour_are_not_opened(monkeypatch) -> None:
     _install(monkeypatch, refuse)
     for address in blocked:
         assert HttpsPage().fetch(f"https://[{address}]/local") == NO_PAGE
+        assert _Connection.created == []
+    for address in blocked:
+        _install(monkeypatch, _answers(address))
+        assert HttpsPage().fetch(PAGE_URL) == NO_PAGE
+        assert _Connection.created == []
+
+
+def test_special_use_addresses_are_not_opened(monkeypatch) -> None:
+    """Python 仍标成公网的协议地址和任播地址也不连接。"""
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("不应解析")
+
+    blocked = (
+        PROTOCOL_ASSIGNMENT_IP,
+        SIXTO4_ANYCAST_IP,
+        AS112_IP,
+        AMT_RELAY_IP,
+        DIRECT_DELEGATION_IP,
+        SIXTO4_PROTOCOL,
+    )
+    _install(monkeypatch, refuse)
+    for address in blocked:
+        target = address if ":" not in address else f"[{address}]"
+        assert HttpsPage().fetch(f"https://{target}/local") == NO_PAGE
         assert _Connection.created == []
     for address in blocked:
         _install(monkeypatch, _answers(address))

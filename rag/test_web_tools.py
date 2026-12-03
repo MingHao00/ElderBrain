@@ -111,6 +111,7 @@ EXTRA_BLOCKED_URLS = (
     "https://127.0.0.1%2e/",
     "https://127%252E0%252E0%252E1/",
     "https://example.com/manual%2epdf",
+    "https://example.com/a.pdf/",
 )
 
 class _FakeSearch:
@@ -281,6 +282,23 @@ def test_malformed_url_is_denied_without_the_client(malformed_url: str) -> None:
     assert calls == []
     assert result == DENIED_TEXT
     assert malformed_url not in result
+
+
+def test_pdf_trailing_dot_in_search_results_is_denied() -> None:
+    """搜索结果里的 PDF 末尾多一个点时也不抓。"""
+    url = "https://example.com/a.pdf."
+    result, calls = _fetch(url, user_text="无地址", search_results=[_hit(url)])
+    assert calls == []
+    assert result == DENIED_TEXT
+    assert url not in result
+
+
+def test_embedded_pdf_suffix_still_fetches() -> None:
+    """文件名后面还有别的后缀时，不把中间的 .pdf 当成文档。"""
+    url = "https://example.com/notes.pdf.bak"
+    result, calls = _fetch(url, user_text=url)
+    assert calls == [url]
+    assert result == BODY_OK
 
 
 def test_malformed_url_beside_a_real_one_still_fetches() -> None:
